@@ -98,6 +98,7 @@ pub fn audio_key(id: &str) -> String {
 pub fn settings(value: Value) -> Value {
     let mut defaults = json!({
         "enabled": false,
+        "disable_on_degraded": true,
         "inspection_mode": "candy",
         "pelican_variant": "original",
         "client_key_id": "",

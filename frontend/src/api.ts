@@ -11,11 +11,15 @@ export interface AudioResult {
   input_tokens?: number; output_tokens?: number; reasoning_tokens?: number
   inspection?: boolean; request_id?: string
 }
+export interface DisableRecord {
+  time: string; mode: 'candy' | 'audio'
+  outcome: 'disabled' | 'skipped' | 'rejected' | 'unconfirmed'
+}
 export interface Account {
   account_id: string; name: string; email?: string; enabled: boolean; plan_type?: string
   next_inspection_at_ms?: number
   group_ids: string[]; running: boolean; version: number | null
-  state: { results?: Result[]; verdict?: string; inspection_enabled?: boolean; next_at_ms?: number }
+  state: { results?: Result[]; verdict?: string; last_disable?: DisableRecord; inspection_enabled?: boolean; next_at_ms?: number }
   pelicans: PelicanResult[]; pelican_running: boolean
   audios: AudioResult[]; audio_running: boolean
 }
@@ -25,7 +29,7 @@ export interface PelicanResult {
   inspection?: boolean
 }
 export interface Settings {
-  enabled: boolean; inspection_mode: InspectionMode; pelican_variant: string
+  enabled: boolean; disable_on_degraded: boolean; inspection_mode: InspectionMode; pelican_variant: string
   client_key_id: string; group_id: string; model: string; effort: string
   inspection_start: string; inspection_end: string
   min_wait_minutes: number; max_wait_minutes: number; max_tests_per_account: number

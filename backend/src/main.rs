@@ -1,5 +1,6 @@
 //! 糖果/鹈鹕/音频快检降智测试管理、历史与自动巡检，模型执行和状态归宿主所有
 mod audio;
+mod disable;
 mod evaluation;
 mod pelican;
 mod relay;

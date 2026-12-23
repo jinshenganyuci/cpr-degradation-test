@@ -1,5 +1,5 @@
 //! 糖果、鹈鹕与音频快检降智测试、历史与自动巡检，复用宿主账号、执行租约、代理和用量链
-use crate::{RunKind, Running, audio, pelican, state::*, window::InspectionWindow};
+use crate::{RunKind, Running, audio, disable, pelican, state::*, window::InspectionWindow};
 use chrono::Utc;
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
@@ -251,6 +251,7 @@ fn validate_settings(v: &Value) -> Result<(), PluginFault> {
         || max > 10080
         || !(1..=10).contains(&v["max_tests_per_account"].as_u64().unwrap_or(0))
         || !v["enabled"].is_boolean()
+        || !v["disable_on_degraded"].is_boolean()
     {
         return Err(fault("巡检间隔或测试次数无效"));
     }
@@ -330,23 +331,20 @@ async fn route(
         ("POST", "settings") => {
             let mut value = settings(body["value"].clone());
             // Older management clients may submit settings without newer optional fields.
-            if [
+            let optional_fields = [
                 "inspection_start",
                 "inspection_end",
                 "inspection_mode",
                 "pelican_variant",
-            ]
-            .iter()
-            .any(|field| body["value"].get(field).is_none())
+                "disable_on_degraded",
+            ];
+            if optional_fields
+                .iter()
+                .any(|field| body["value"].get(field).is_none())
             {
                 let (_, saved) = get(host, "settings").await?;
                 let current = settings(saved);
-                for field in [
-                    "inspection_start",
-                    "inspection_end",
-                    "inspection_mode",
-                    "pelican_variant",
-                ] {
+                for field in optional_fields {
                     if body["value"].get(field).is_none() {
                         value[field] = current[field].clone();
                     }
@@ -519,8 +517,9 @@ async fn route(
             {
                 return Ok(json!({"completed": true, "record": existing}));
             }
-            let (summary, verdict) = execute_audio(host, id, client_key_id, run_id, false).await;
-            save_audio_result(host, id, summary.clone(), verdict).await?;
+            // 手动快检只保存本次记录，不覆盖自动巡检判定。
+            let (summary, _) = execute_audio(host, id, client_key_id, run_id, false).await;
+            save_audio_result(host, id, summary.clone(), None).await?;
             Ok(json!({"completed": true, "record": summary}))
         }
         ("POST", "import") => {
@@ -1270,8 +1269,48 @@ pub async fn reconcile(
     }
 }
 
+fn in_scope(account: &Value, config: &Value) -> bool {
+    account["provider_id"] == "openai"
+        && account["enabled"] == true
+        && (config["group_id"] == ""
+            || account["group_ids"]
+                .as_array()
+                .is_some_and(|g| g.contains(&config["group_id"])))
+}
+
+fn should_disable(config: &Value, verdict: Option<&str>) -> bool {
+    config["enabled"] == true
+        && config["disable_on_degraded"] == true
+        && matches!(config["inspection_mode"].as_str(), Some("candy" | "audio"))
+        && verdict == Some("degraded")
+}
+
+async fn disable_if_current(
+    host: &HostClient,
+    id: &str,
+    account: &Value,
+    config: &Value,
+    settings_version: Option<u64>,
+) -> Result<disable::Outcome, PluginFault> {
+    // 模型请求可能持续数分钟。配置、凭据版本或巡检范围变化时放弃本轮操作。
+    let current = accounts(host).await?;
+    let (version, _) = get(host, "settings").await?;
+    let (_, state) = get(host, &account_key(id)).await?;
+    if version != settings_version
+        || state["inspection_enabled"] == false
+        || !current.iter().any(|a| {
+            a["account_id"] == id
+                && a["credential_revision"] == account["credential_revision"]
+                && in_scope(a, config)
+        })
+    {
+        return Ok(disable::Outcome::Skipped);
+    }
+    Ok(disable::account(host, id).await)
+}
+
 async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Result<(), PluginFault> {
-    let (_, s) = get(host, "settings").await?;
+    let (settings_version, s) = get(host, "settings").await?;
     let config = settings(s);
     if config["enabled"] != true {
         return Ok(());
@@ -1285,12 +1324,7 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
     }
     let mode = config["inspection_mode"].as_str().unwrap_or("candy");
     for a in accounts(host).await? {
-        if a["enabled"] != true
-            || (!config["group_id"].as_str().unwrap_or("").is_empty()
-                && !a["group_ids"]
-                    .as_array()
-                    .is_some_and(|g| g.contains(&config["group_id"])))
-        {
+        if !in_scope(&a, &config) {
             continue;
         }
         let id = a["account_id"].as_str().unwrap();
@@ -1308,7 +1342,8 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
         let Ok(_guard) = acquire(running.clone(), id, kind) else {
             continue;
         };
-        match mode {
+        // 只使用本轮自动巡检已保存的判定，手动测试和旧记录不会触发停用。
+        let round_verdict = match mode {
             "audio" => {
                 let run_id = format!("inspection.audio.{}", Utc::now().timestamp_millis());
                 let (summary, verdict) = execute_audio(
@@ -1320,6 +1355,7 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
                 )
                 .await;
                 save_audio_result(host, id, summary, verdict).await?;
+                verdict
             }
             "pelican" => {
                 let variant_id = config["pelican_variant"].as_str().unwrap_or("original");
@@ -1338,14 +1374,16 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
                 .await;
                 summary["inspection"] = json!(true);
                 save_pelican_result(host, id, summary, html).await?;
+                None
             }
             _ => {
                 let max = config["max_tests_per_account"].as_u64().unwrap_or(3);
                 let mut verdict = None;
                 for n in 0..max {
-                    let (_, current) = get(host, "settings").await?;
+                    let (version, current) = get(host, "settings").await?;
                     let current = settings(current);
-                    if current["enabled"] != true
+                    if version != settings_version
+                        || current["enabled"] != true
                         || !effective_inspection_window(&current)
                             .await
                             .is_open(Utc::now().timestamp_millis())
@@ -1372,21 +1410,37 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
                         break;
                     }
                 }
+                verdict
             }
-        }
+        };
+        // 停用请求放在状态写入重试循环之外，避免冲突导致重复操作。
+        let action = if should_disable(&config, round_verdict) {
+            let outcome = disable_if_current(host, id, &a, &config, settings_version)
+                .await
+                .unwrap_or(disable::Outcome::Skipped);
+            Some(json!({"time": Utc::now().to_rfc3339(), "outcome": outcome, "mode": mode}))
+        } else {
+            None
+        };
         let min = config["min_wait_minutes"].as_i64().unwrap_or(30);
         let max = config["max_wait_minutes"].as_i64().unwrap_or(min);
         let delay = min + (Utc::now().timestamp_millis().rem_euclid(max - min + 1));
         for _ in 0..5 {
             let (v, mut saved) = get(host, &account_key(id)).await?;
             saved["next_at_ms"] = json!(Utc::now().timestamp_millis() + delay * 60000);
+            if let Some(action) = &action {
+                saved["last_disable"] = action.clone();
+            }
             match put(host, &account_key(id), v, saved).await {
-                Ok(_) => break,
+                Ok(_) => return Ok(()),
                 Err(e) if e.code == ErrorCode::Conflict => continue,
                 Err(e) => return Err(e),
             }
         }
-        break;
+        return Err(PluginFault::new(
+            ErrorCode::Conflict,
+            "巡检状态保存冲突，请刷新查看账号状态",
+        ));
     }
     Ok(())
 }
@@ -1394,6 +1448,32 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_confirmed_degradation_in_an_enabled_scored_mode_disables() {
+        let mut config = settings(json!({"enabled": true}));
+        for mode in ["candy", "audio", "pelican"] {
+            config["inspection_mode"] = json!(mode);
+            assert_eq!(should_disable(&config, Some("degraded")), mode != "pelican");
+            assert!(!should_disable(&config, None));
+            assert!(!should_disable(&config, Some("normal")));
+        }
+        config["inspection_mode"] = json!("candy");
+        config["disable_on_degraded"] = json!(false);
+        assert!(!should_disable(&config, Some("degraded")));
+        assert!(!should_disable(&settings(json!({})), Some("degraded")));
+    }
+
+    #[test]
+    fn scope_excludes_disabled_accounts_and_other_groups() {
+        let mut config = settings(json!({"group_id":"group-a"}));
+        let mut a = json!({"provider_id":"openai", "enabled":true, "group_ids":["group-b"]});
+        assert!(!in_scope(&a, &config));
+        config["group_id"] = json!("");
+        assert!(in_scope(&a, &config));
+        a["enabled"] = json!(false);
+        assert!(!in_scope(&a, &config));
+    }
+
     #[test]
     fn keeps_original_grading_boundaries() {
         for s in ["21", "答案 **21** 个", "\\boxed{21}", "21个"] {

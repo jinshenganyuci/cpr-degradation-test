@@ -7,7 +7,7 @@ import { ZConfigProvider, ZMarkdown, ZPopover } from '@codex-proxy/ui'
 import UiIcon from './UiIcon.vue'
 import PelicanPreview from './PelicanPreview.vue'
 import { zhHans } from '@codex-proxy/ui/locale'
-import { request, type Account, type AudioResult, type InspectionMode, type PelicanResult, type Result, type Settings, type Snapshot } from './api'
+import { request, type Account, type AudioResult, type DisableRecord, type InspectionMode, type PelicanResult, type Result, type Settings, type Snapshot } from './api'
 
 const snapshot = ref<Snapshot>()
 const tab = ref('')
@@ -37,7 +37,7 @@ const batch = ref(false)
 const stopBatch = ref(false)
 const expanded = ref<string[]>([])
 const showPrompt = ref(false)
-const draft = reactive<Settings>({ enabled:false, inspection_mode:'candy', pelican_variant:'original', client_key_id:'', group_id:'', model:'gpt-6.1-sol',effort:'low',min_wait_minutes:30,max_wait_minutes:30,max_tests_per_account:3,inspection_start:'07:00',inspection_end:'01:00' })
+const draft = reactive<Settings>({ enabled:false, disable_on_degraded:true, inspection_mode:'candy', pelican_variant:'original', client_key_id:'', group_id:'', model:'gpt-6.1-sol',effort:'low',min_wait_minutes:30,max_wait_minutes:30,max_tests_per_account:3,inspection_start:'07:00',inspection_end:'01:00' })
 const draftRevision = ref<number|null>(null)
 const inspectionModeOptions: { value: InspectionMode; label: string }[] = [
   { value: 'candy', label: '糖果题' },
@@ -45,6 +45,19 @@ const inspectionModeOptions: { value: InspectionMode; label: string }[] = [
   { value: 'audio', label: '音频快检' },
 ]
 const inspectionModeLabel = (mode?: string) => inspectionModeOptions.find(o => o.value === mode)?.label || '糖果题'
+const inspectionStatus = computed(() => {
+  const settings = snapshot.value?.settings
+  if (!settings?.enabled) return '自动巡检已关闭'
+  const action = settings.inspection_mode === 'pelican' ? '仅归档'
+    : settings.disable_on_degraded ? '降级时停用账号' : '仅记录结果'
+  return '自动巡检 · ' + inspectionModeLabel(settings.inspection_mode) + ' · ' + action
+})
+const disableLabels: Record<DisableRecord['outcome'], string> = {
+  disabled: '已自动停用', skipped: '复核未通过', rejected: '宿主拒绝停用', unconfirmed: '停用结果未确认',
+}
+function disableSummary(record: DisableRecord) {
+  return '上次处理 · ' + time(record.time) + ' · ' + inspectionModeLabel(record.mode) + ' · ' + disableLabels[record.outcome]
+}
 const keyOptions = computed(() => (snapshot.value?.keys || []).filter(k => k.enabled).map(k => ({ value:k.id,label:k.name })))
 const effortOptions = ['none','minimal','low','medium','high','xhigh','max'].map(value => ({value,label:value}))
 const accounts = computed(() => (snapshot.value?.accounts || []).filter(a => (!draft.group_id || a.group_ids.includes(draft.group_id)) && `${a.name} ${a.email || ''}`.toLowerCase().includes(search.value.toLowerCase())))
@@ -383,11 +396,11 @@ onUpdated(() => {
           <div class="section-head credential-head candy-head">
             <h2>账户 <span class="account-count">{{ visibleAccounts.length }}</span></h2>
             <label class="switch credential-enabled-filter"><input v-model="enabledOnly" type="checkbox" role="switch" aria-label="仅启用" /><span>仅启用</span></label>
-            <span class="inspection-status"><span class="inspection-indicator" :class="{active:snapshot.settings.enabled}" />{{ snapshot.settings.enabled ? `自动巡检已开启 · ${inspectionModeLabel(snapshot.settings.inspection_mode)}` : '自动巡检已关闭' }}</span>
+            <span class="inspection-status"><span class="inspection-indicator" :class="{active:snapshot.settings.enabled}" />{{ inspectionStatus }}</span>
             <div class="credential-filters"><input v-model="search" class="account-search" placeholder="搜索账号" aria-label="搜索账号" /></div>
             <div class="list-actions"><button class="btn ghost icon-button" type="button" :aria-label="masked ? '取消脱敏' : '脱敏'" :title="masked ? '取消脱敏' : '脱敏'" :aria-pressed="masked" @click="masked=!masked"><UiIcon :name="masked ? 'eye-off' : 'eye'" /></button></div>
           </div>
-          <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="allSelected" :indeterminate="someSelected" :disabled="batch || !selectableAccounts.length" @change="selectAll(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>正确率</div><div>最近 20 次</div><div>启用</div><div>启用自动巡检</div><div></div></div>
+          <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="allSelected" :indeterminate="someSelected" :disabled="batch || !selectableAccounts.length" @change="selectAll(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>正确率</div><div>最近 20 次</div><div>启用</div><div title="所有检测方式共用该账号的巡检开关">参与巡检</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
           <article v-for="a in visibleAccounts" :key="a.account_id" class="row" :class="{open:expanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="expanded=toggle(expanded,a.account_id)">
@@ -396,14 +409,15 @@ onUpdated(() => {
                 <span class="account-test-time"><UiIcon name="clock" />最近检测
                   <time v-if="last(a)?.time" :datetime="last(a)?.time">{{ time(last(a)?.time) }}</time><span v-else>尚无记录</span>
                 </span>
-              </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span></div></div>
+              </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">{{ a.state.last_disable?.outcome === 'disabled' && a.state.verdict === 'degraded' ? '已自动停用' : '已停用' }}</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
+                <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabels[a.state.last_disable.outcome] }}</span></div></div>
               <div class="latest"><template v-if="busyAccount(a)"><span class="verdict"><UiIcon name="loader" class="spin" />测试中</span></template><template v-else-if="last(a)"><div class="latest-top"><span class="verdict" :class="resultKind(last(a))"><UiIcon :name="resultIcon(last(a))" />{{ resultLabel(last(a)) }}</span><span class="model-meta meta mono" :title="last(a)?.model+' / '+last(a)?.effort">{{ last(a)?.model }} / {{ last(a)?.effort }}</span></div><div class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((last(a)?.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric" title="输入 Token"><UiIcon name="arrow-down" />{{ last(a)?.input_tokens ?? '—' }}</span><span class="metric" title="输出 Token"><UiIcon name="arrow-up" />{{ last(a)?.output_tokens ?? '—' }}</span></div></template><span v-else class="none">尚未测试</span></div>
               <div class="row-meta" :class="{untested:!last(a)}"><div class="rate"><b class="mono">{{ rate(a) }}</b><small v-if="graded(a).length" class="mono">{{ graded(a).filter(r=>r.ok).length }}/{{ graded(a).length }}</small></div><div class="marks" aria-label="最近 20 次测试"><button v-for="r in a.state.results" :key="answerId(a,r)" class="mark-hit" type="button" :aria-describedby="tip?.id === answerId(a,r) ? 'active-result-details' : undefined"
                 @mouseenter="showTip($event,a,r)" @mouseleave="hideTip"
-                @focus="showTip($event,a,r)" @blur="hideTip" :aria-label="time(r.time)+' '+r.model+' '+resultLabel(r)" @click.stop="expanded.includes(a.account_id) || (expanded=toggle(expanded,a.account_id))"><UiIcon :name="resultIcon(r)" class="mark" :class="[resultKind(r),{dim:!scopedResult(r)}]" /></button></div><label class="switch" title="账号启停在账号管理中调整" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="a.name+' 账号启用状态（只读）'" disabled /></label><div class="inspection-cell" @click.stop><label class="switch" :title="'下次巡检 '+time(a.next_inspection_at_ms)"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="a.name+' 自动巡检'" @change="inspect(a)" /></label></div></div>
+                @focus="showTip($event,a,r)" @blur="hideTip" :aria-label="time(r.time)+' '+r.model+' '+resultLabel(r)" @click.stop="expanded.includes(a.account_id) || (expanded=toggle(expanded,a.account_id))"><UiIcon :name="resultIcon(r)" class="mark" :class="[resultKind(r),{dim:!scopedResult(r)}]" /></button></div><label class="switch" title="账号启停在账号管理中调整" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="a.name+' 账号启用状态（只读）'" disabled /></label><div class="inspection-cell" @click.stop><label class="switch" title="所有检测方式共用该账号的巡检开关"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="a.name+' 自动巡检'" @change="inspect(a)" /></label></div></div>
               <button class="btn" type="button" :disabled="busyAccount(a) || !a.enabled || !key || !model.trim() || batch" @click.stop="runSingle('candy', a)"><UiIcon :name="busyAccount(a) ? 'loader' : 'play'" :class="{spin:busyAccount(a)}" />{{ busyAccount(a) ? '测试中' : '测试' }}</button>
             </div>
-            <section v-if="expanded.includes(a.account_id)" :id="'history-'+a.account_id" class="history-panel"><div class="history-title">历史记录 <span class="meta">下次巡检 {{ time(a.next_inspection_at_ms) }}</span></div><div class="result-history"><div v-if="!history(a).length" class="none">暂无测试记录</div><article v-for="r in history(a)" :key="answerId(a,r)" class="history-card"><div class="history-card-head record-meta"><div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><span v-if="r.inspection" class="tag">自动巡检</span></div><span class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((r.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric">输入 {{ r.input_tokens ?? '—' }}</span><span class="metric">输出 {{ r.output_tokens ?? '—' }}</span><span class="metric">推理 {{ r.reasoning_tokens ?? '—' }}</span></span></div><div class="history-card-body"><div class="answer" :class="{expanded:answerExpanded.includes(answerId(a,r))}"><span class="verdict" :class="resultKind(r)"><UiIcon :name="resultIcon(r)" />{{ resultLabel(r) }}</span><button class="answer-toggle" type="button" :aria-expanded="answerExpanded.includes(answerId(a,r))" @click="answerExpanded=toggle(answerExpanded,answerId(a,r))"><UiIcon name="chevron-right" class="chev" />{{ answerExpanded.includes(answerId(a,r)) ? '收起' : '展开' }}</button><div class="answer-content" :class="r.error ? 'error' : 'markdown'"><template v-if="r.error">{{ r.error }}</template><ZMarkdown v-else :source="r.answer || ''" /></div></div></div></article></div></section>
+            <section v-if="expanded.includes(a.account_id)" :id="'history-'+a.account_id" class="history-panel"><div class="history-title">历史记录 <span v-if="a.enabled && snapshot.settings.enabled && a.state.inspection_enabled!==false" class="meta">下次巡检 {{ time(a.next_inspection_at_ms) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div><div class="result-history"><div v-if="!history(a).length" class="none">暂无测试记录</div><article v-for="r in history(a)" :key="answerId(a,r)" class="history-card"><div class="history-card-head record-meta"><div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><span v-if="r.inspection" class="tag">自动巡检</span></div><span class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((r.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric">输入 {{ r.input_tokens ?? '—' }}</span><span class="metric">输出 {{ r.output_tokens ?? '—' }}</span><span class="metric">推理 {{ r.reasoning_tokens ?? '—' }}</span></span></div><div class="history-card-body"><div class="answer" :class="{expanded:answerExpanded.includes(answerId(a,r))}"><span class="verdict" :class="resultKind(r)"><UiIcon :name="resultIcon(r)" />{{ resultLabel(r) }}</span><button class="answer-toggle" type="button" :aria-expanded="answerExpanded.includes(answerId(a,r))" @click="answerExpanded=toggle(answerExpanded,answerId(a,r))"><UiIcon name="chevron-right" class="chev" />{{ answerExpanded.includes(answerId(a,r)) ? '收起' : '展开' }}</button><div class="answer-content" :class="r.error ? 'error' : 'markdown'"><template v-if="r.error">{{ r.error }}</template><ZMarkdown v-else :source="r.answer || ''" /></div></div></div></article></div></section>
           </article>
         </section>
       </section>
@@ -427,7 +441,7 @@ onUpdated(() => {
           <div class="section-head credential-head">
             <h2>账户 <span class="account-count">{{ visibleAccounts.length }}</span></h2>
             <label class="switch credential-enabled-filter"><input v-model="enabledOnly" type="checkbox" role="switch" aria-label="仅启用" /><span>仅启用</span></label>
-            <span class="inspection-status"><span class="inspection-indicator" :class="{active:snapshot.settings.enabled}" />{{ snapshot.settings.enabled ? `自动巡检已开启 · ${inspectionModeLabel(snapshot.settings.inspection_mode)}` : '自动巡检已关闭' }}</span>
+            <span class="inspection-status"><span class="inspection-indicator" :class="{active:snapshot.settings.enabled}" />{{ inspectionStatus }}</span>
             <div class="credential-filters"><input v-model="search" class="account-search" placeholder="搜索账号" aria-label="搜索账号" /></div>
             <div class="list-actions">
               <button class="btn ghost danger" type="button" :disabled="plBatch || clearing || !!busy.length || snapshot.accounts.some(a => a.pelican_running) || !snapshot.accounts.some(lastPelican)" @click="clearDialog?.showModal()"><UiIcon name="trash" />清空鹈鹕历史</button>
@@ -521,11 +535,11 @@ onUpdated(() => {
           <div class="section-head credential-head candy-head">
             <h2>账户 <span class="account-count">{{ visibleAccounts.length }}</span></h2>
             <label class="switch credential-enabled-filter"><input v-model="enabledOnly" type="checkbox" role="switch" aria-label="仅启用" /><span>仅启用</span></label>
-            <span class="inspection-status"><span class="inspection-indicator" :class="{active:snapshot.settings.enabled}" />{{ snapshot.settings.enabled ? `自动巡检已开启 · ${inspectionModeLabel(snapshot.settings.inspection_mode)}` : '自动巡检已关闭' }}</span>
+            <span class="inspection-status"><span class="inspection-indicator" :class="{active:snapshot.settings.enabled}" />{{ inspectionStatus }}</span>
             <div class="credential-filters"><input v-model="search" class="account-search" placeholder="搜索账号" aria-label="搜索账号" /></div>
             <div class="list-actions"><button class="btn ghost icon-button" type="button" :aria-label="masked ? '取消脱敏' : '脱敏'" :title="masked ? '取消脱敏' : '脱敏'" :aria-pressed="masked" @click="masked=!masked"><UiIcon :name="masked ? 'eye-off' : 'eye'" /></button></div>
           </div>
-          <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="auAllSelected" :indeterminate="auSomeSelected" :disabled="auBatch || !selectableAccounts.length" @change="selectAllAudio(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>最近 20 次</div><div>启用</div><div>启用自动巡检</div><div></div></div>
+          <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="auAllSelected" :indeterminate="auSomeSelected" :disabled="auBatch || !selectableAccounts.length" @change="selectAllAudio(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>最近 20 次</div><div>启用</div><div title="所有检测方式共用该账号的巡检开关">参与巡检</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
           <article v-for="a in visibleAccounts" :key="a.account_id" class="row" :class="{open:auExpanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="auExpanded=toggle(auExpanded,a.account_id)">
@@ -537,7 +551,8 @@ onUpdated(() => {
                     <time v-if="lastAudio(a)?.time" :datetime="lastAudio(a)?.time">{{ time(lastAudio(a)?.time) }}</time><span v-else>尚无记录</span>
                   </span>
                 </div>
-                <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span></div>
+                <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">{{ a.state.last_disable?.outcome === 'disabled' && a.state.verdict === 'degraded' ? '已自动停用' : '已停用' }}</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
+                <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabels[a.state.last_disable.outcome] }}</span></div>
               </div>
               <div class="latest">
                 <template v-if="busyAccount(a)"><span class="verdict"><UiIcon name="loader" class="spin" />快检中</span></template>
@@ -561,12 +576,12 @@ onUpdated(() => {
                     @focus="showAudioTip($event,a,r)" @blur="hideTip" :aria-label="time(r.time)+' '+r.model+' '+audioLabel(r)" @click.stop="auExpanded.includes(a.account_id) || (auExpanded=toggle(auExpanded,a.account_id))"><UiIcon :name="audioIcon(r)" class="mark" :class="audioKind(r)" /></button>
                 </div>
                 <label class="switch" title="账号启停在账号管理中调整" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="a.name+' 账号启用状态（只读）'" disabled /></label>
-                <div class="inspection-cell" @click.stop><label class="switch" :title="'下次巡检 '+time(a.next_inspection_at_ms)"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="a.name+' 自动巡检'" @change="inspect(a)" /></label></div>
+                <div class="inspection-cell" @click.stop><label class="switch" title="所有检测方式共用该账号的巡检开关"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="a.name+' 自动巡检'" @change="inspect(a)" /></label></div>
               </div>
               <button class="btn" type="button" :disabled="busyAccount(a) || !a.enabled || !key || auBatch" @click.stop="runSingle('audio', a)"><UiIcon :name="busyAccount(a) ? 'loader' : 'audio'" :class="{spin:busyAccount(a)}" />{{ busyAccount(a) ? '快检中' : '快检' }}</button>
             </div>
             <section v-if="auExpanded.includes(a.account_id)" :id="'audio-history-'+a.account_id" class="history-panel">
-              <div class="history-title">音频快检历史 <span class="meta">下次巡检 {{ time(a.next_inspection_at_ms) }}</span></div>
+              <div class="history-title">音频快检历史 <span v-if="a.enabled && snapshot.settings.enabled && a.state.inspection_enabled!==false" class="meta">下次巡检 {{ time(a.next_inspection_at_ms) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div>
               <div class="result-history">
                 <div v-if="!audioHistory(a).length" class="none">暂无音频快检记录</div>
                 <article v-for="r in audioHistory(a)" :key="audioId(a,r)" class="history-card">
@@ -590,14 +605,23 @@ onUpdated(() => {
         <form class="settings-form" @submit.prevent="save">
           <section class="card settings-card"><div class="settings-card-header"><h2>自动巡检</h2><label class="switch"><input v-model="draft.enabled" type="checkbox" role="switch" aria-label="自动巡检" /><span>{{ draft.enabled ? '已开启' : '已关闭' }}</span></label></div><div class="settings-card-body settings-grid">
             <div class="field settings-span">
-              <span>检测方式</span>
+              <span>检测方式（每轮只运行一种）</span>
+              <p class="settings-note">三个页面共用巡检设置。切换页面不会改变巡检方式，修改后请保存。</p>
               <div class="mode-selector" role="radiogroup" aria-label="巡检检测方式">
                 <button v-for="opt in inspectionModeOptions" :key="opt.value" type="button" class="mode-option" :class="{active: draft.inspection_mode === opt.value}" role="radio" :aria-checked="draft.inspection_mode === opt.value" @click="draft.inspection_mode = opt.value">{{ opt.label }}</button>
               </div>
               <p class="settings-note" aria-live="polite">
                 <template v-if="draft.inspection_mode === 'candy'">使用糖果题自动巡检：首次答对（输出 21）即结束本轮并标记正常，连续达到测试次数仍答错则标记降级，请求失败不判降级。</template>
-                <template v-else-if="draft.inspection_mode === 'pelican'">使用鹈鹕绘图自动巡检：每轮按所选版本和模型生成 1 次鹈鹕 SVG/HTML 画面并归档至「鹈鹕」页面，便于肉眼抽查画质。</template>
+                <template v-else-if="draft.inspection_mode === 'pelican'">使用鹈鹕绘图自动巡检：每轮按所选版本和模型生成 1 次鹈鹕 SVG/HTML 画面并归档至「鹈鹕」页面，供人工检查。鹈鹕不自动评分，也不会停用账号。</template>
                 <template v-else>使用音频快检自动巡检：固定向 <b class="mono">{{ audioModel }}</b> 发送单次 0.5 秒 A1 WAV 音频（low 推理，不重试）。上游明确返回 400 不支持音频即标记降级，完整完成标记正常，其余异常不判降级。</template>
+              </p>
+            </div>
+            <div v-if="draft.inspection_mode !== 'pelican'" class="settings-span disable-option">
+              <label class="switch"><input v-model="draft.disable_on_degraded" type="checkbox" role="switch" /><span>降级时停用账号</span></label>
+              <p class="settings-note" aria-live="polite">
+                <template v-if="draft.disable_on_degraded">自动巡检判定降级后，CPR 会停止向该账号分配请求。账号和凭据保留，需在「账号管理」中手动启用。即使是最后一个可用账号也会停用。</template>
+                <template v-else>只记录巡检结果，账号保持启用。</template>
+                手动测试、超时和无结论的请求都不会停用账号。
               </p>
             </div>
             <p class="settings-note settings-span">自动巡检优先使用中转网关的开放时段。无法读取网关时，使用插件的备用巡检时段。</p>
@@ -615,7 +639,7 @@ onUpdated(() => {
             <template v-else>
               <label class="field"><span>推理强度</span><span class="native-select"><select v-model="draft.effort" aria-label="巡检推理强度"><option v-for="v in effortOptions" :key="v.value" :value="v.value">{{ v.label }}</option></select></span></label>
               <ModelPicker v-model="draft.model" class="settings-span" label="巡检模型" :models="modelLists[draft.client_key_id] || []" :loading="pending.has(draft.client_key_id)" :disabled="!draft.client_key_id || saving" />
-              <p class="settings-note settings-span">每个账号使用账号管理中绑定的代理。停用账号不参与测试，账号启停在账号管理中调整。</p>
+              <p class="settings-note settings-span">每个账号使用账号管理中绑定的代理。已停用的账号不参与测试，可在「账号管理」中重新启用。</p>
             </template>
           </div></section>
           <div class="settings-save"><span role="status" class="meta">{{ saving ? '正在保存…' : '' }}</span><button class="btn" type="submit" :disabled="saving || !draft.client_key_id || (draft.inspection_mode !== 'audio' && !draft.model.trim())"><UiIcon :name="saving ? 'loader' : 'save'" :class="{spin:saving}" />保存巡检设置</button></div>

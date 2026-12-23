@@ -13,6 +13,9 @@
   <a href="#可选网关">可选网关</a>
 </p>
 
+> [!IMPORTANT]
+> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.5 默认开启「降级时停用账号」**。若原实例已开启自动巡检，切换版本后下一轮就会生效。即使是最后一个可用账号也会停用。若希望只记录结果，可在升级前暂停自动巡检，升级后在「设置」中关闭此选项并保存，再恢复巡检。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/candy-dark.png">
   <img src="docs/images/candy-light.png" width="100%" alt="糖果测试界面：同一模型和推理强度下，三个示例账号的正确率分别为 92%、55% 和 100%，可查看逐次记录。">
@@ -37,14 +40,14 @@
 
 | 项目 | 要求 |
 | :--- | :--- |
-| 插件 | `community.degradation-test` · **v1.1.4**，不自动继承其他发布者的实例或历史 |
+| 插件 | `community.degradation-test` · **v1.1.5**，不自动继承其他发布者的实例或历史 |
 | 宿主 | Codex Proxy RS `>=3.66.1-rc.2, <4.0.0`，见 [plugin.json](plugin.json) |
 | 构建环境 | 以下以 Linux 本机构建为例：Rust 1.99.1+、Node.js 24、pnpm 11、[cpr-plugin CLI](https://github.com/zyycn/codex-proxy-rs/tree/v3.66.0/backend/apps/plugin-cli) |
 
 **1. 获取源码并构建前端。** 管理页依赖宿主提供的 `window.codexProxyPlugin`，不能作为独立网站使用。
 
 ```sh
-git clone https://github.com/Bodada798/cpr-degradation-test.git
+git clone https://github.com/jinshenganyuci/cpr-degradation-test.git
 cd cpr-degradation-test
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend run build
@@ -57,7 +60,7 @@ cargo test --manifest-path backend/Cargo.toml --locked
 cargo build --manifest-path backend/Cargo.toml --release --locked
 ```
 
-**3. 打包并安装。** 以下命令从仓库根目录运行，构建机与宿主须使用相同的系统与架构。将 `dist/` 中生成的安装包导入宿主的插件管理页，然后启用插件。
+**3. 打包并安装。** 以下命令在仓库根目录运行，示例为本机构建。交叉编译时请指定与宿主匹配的目标平台和对应的二进制文件。将 `dist/` 中生成的安装包导入宿主的插件管理页，然后启用插件。
 
 ```sh
 cpr-plugin package \
@@ -79,11 +82,21 @@ cpr-plugin package \
 
 ## 自动巡检
 
-全局巡检默认关闭。在 **设置** 中选择检测方式、分组、客户端 Key 和等待间隔，再开启并保存。账号行上的开关决定该账号是否参加巡检，不会改变宿主里的账号启用状态。
+**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，选择「安装新版本 → 上传包」，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
 
-- **糖果**：每个账号本轮首次答对就停止；连续答错达到设定上限才标记降级。请求失败会结束本轮，不计为答错。
-- **鹈鹕**：每轮生成一次并归档，供人工对比。
-- **音频快检**：每轮只发一次，不重试；异常与明确拒收分开记录。
+**首次配置** 在「设置 → 自动巡检」选一种检测方式、账号分组、客户端 Key 和间隔，开启总开关并保存。三个页面共用这一套设置，每轮只执行选中的方式。切换页面不会改变巡检方式。
+
+- 选择「全部 OpenAI 分组」可覆盖所有已启用且开启「参与巡检」的 OpenAI 账号。客户端 Key 用于发起请求和结算，须有对应账号和模型的权限。
+- 「参与巡检」决定单个账号是否接受检查，糖果页与音频页同步。「启用」显示 CPR 实际的账号调度状态。
+- 「降级时停用账号」适用于糖果和音频快检。关闭后只记录结果。每次请求只针对当前账号，停用后所有使用该账号的 Key 都会受影响。
+
+| 检测方式 | 自动停用条件 |
+| :--- | :--- |
+| 糖果题 | 同一轮连续答错达到「每账户最多测试次数」。任意一次答对就结束本轮，请求出错或没有完整回答时不停用。 |
+| 音频快检 | 仅在上游明确返回不支持音频输入的特定 HTTP 400 错误时停用。 |
+| 鹈鹕 | 每轮生成一次并归档，供人工检查，不会停用。 |
+
+手动测试、批量测试、导入记录和历史降级标记均不会触发停用。插件保存本轮结果后，复核设置、凭据版本和账号范围，再通过 CPR 的插件身份调用与账号管理页相同的停用接口。账号、凭据和历史均保留。展开糖果页或音频页的账号可查看最近一次处理时间与结果。若提示「停用结果未确认」，请在 CPR「账号管理」核对当前状态。停用后不再巡检，需要手动启用才能恢复调度。
 
 ## 可选网关
 
