@@ -14,7 +14,7 @@
 </p>
 
 > [!IMPORTANT]
-> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.6 支持在糖果、鹈鹕和音频快检列表直接启停账号。** 沿用 v1.1.5 的巡检设置，**默认开启「降级时停用账号」**。若原实例已开启自动巡检，切换版本后下一轮就会生效。即使是最后一个可用账号也会停用。若希望只记录结果，可在升级前暂停自动巡检，升级后在「设置」中关闭此选项并保存，再恢复巡检。
+> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.7 的糖果、鹈鹕和音频快检列表均支持直接启停账号，并按套餐和启用状态排序。** 沿用 v1.1.5 的巡检设置，**默认开启「降级时停用账号」**。若原实例已开启自动巡检，切换版本后下一轮就会生效。即使是最后一个可用账号也会停用。若希望只记录结果，可在升级前暂停自动巡检，升级后在「设置」中关闭此选项并保存，再恢复巡检。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/candy-dark.png">
@@ -40,7 +40,7 @@
 
 | 项目 | 要求 |
 | :--- | :--- |
-| 插件 | `community.degradation-test` · **v1.1.6**，不自动继承其他发布者的实例或历史 |
+| 插件 | `community.degradation-test` · **v1.1.7**，不自动继承其他发布者的实例或历史 |
 | 宿主 | Codex Proxy RS `>=3.66.1-rc.2, <4.0.0`，见 [plugin.json](plugin.json) |
 | 构建环境 | 以下以 Linux 本机构建为例：Rust 1.99.1+、Node.js 24、pnpm 11、[cpr-plugin CLI](https://github.com/zyycn/codex-proxy-rs/tree/v3.66.0/backend/apps/plugin-cli) |
 
@@ -87,6 +87,7 @@ cpr-plugin package \
 **首次配置** 在「设置 → 自动巡检」选一种检测方式、账号分组、客户端 Key 和间隔，开启总开关并保存。三个页面共用这一套设置，每轮只执行选中的方式。切换页面不会改变巡检方式。
 
 - 选择「全部 OpenAI 分组」可覆盖所有已启用且开启「参与巡检」的 OpenAI 账号。客户端 Key 用于发起请求和结算，须有对应账号和模型的权限。
+- 账号先排 Pro（含 ProLite、ProMax），再排 Plus，最后排其他套餐。各组内已启用账号排在停用账号前面，同状态保留原顺序。「参与巡检」不影响排序。
 - 「参与巡检」决定单个账号是否接受检查，糖果页与音频页同步。三个页面的「启用」开关可以直接改变 CPR 账号调度状态，影响使用该账号的所有 Key。操作只针对当前账号，保留「参与巡检」设置和历史。正在测试的账号需等本轮结束再切换。
 - 「降级时停用账号」适用于糖果和音频快检。关闭后只记录结果。每次请求只针对当前账号，停用后所有使用该账号的 Key 都会受影响。
 

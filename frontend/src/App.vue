@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, onUpdated, reactive, ref, shallowRef, watch } from 'vue'
 import { batchSummary, candyOutcome, newRunId, recordOutcome, type Outcome } from './runFeedback'
+import { orderForDisplay } from './accountOrder'
 import ModelPicker from './ModelPicker.vue'
 import RelayHours from './RelayHours.vue'
 import { ZConfigProvider, ZMarkdown, ZPopover } from '@codex-proxy/ui'
@@ -188,6 +189,7 @@ const enabledOnly = ref(false)
 const masked = ref(false)
 const answerExpanded = ref<string[]>([])
 const visibleAccounts = computed(() => accounts.value.filter(a => (!enabledOnly.value || a.enabled)))
+const displayAccounts = computed(() => orderForDisplay(visibleAccounts.value))
 const selectableAccounts = computed(() => visibleAccounts.value.filter(a => a.enabled))
 const allSelected = computed(() => selectableAccounts.value.length > 0 && selectableAccounts.value.every(a => selected.value.includes(a.account_id)))
 const someSelected = computed(() => !allSelected.value && selectableAccounts.value.some(a => selected.value.includes(a.account_id)))
@@ -431,7 +433,7 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="allSelected" :indeterminate="someSelected" :disabled="batch || !selectableAccounts.length" @change="selectAll(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>正确率</div><div>最近 20 次</div><div>启用</div><div title="所有检测方式共用该账号的巡检开关">参与巡检</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="a in visibleAccounts" :key="a.account_id" class="row" :class="{open:expanded.includes(a.account_id)}">
+          <article v-for="a in displayAccounts" :key="a.account_id" class="row" :class="{open:expanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="expanded=toggle(expanded,a.account_id)">
               <label class="select-cell" @click.stop><input type="checkbox" :checked="selected.includes(a.account_id)" :aria-label="'选择 '+a.name" :disabled="!a.enabled || batch" @change="selected=toggle(selected,a.account_id)" /></label>
               <div class="credential"><div class="account-identity"><button class="toggle" type="button" :aria-expanded="expanded.includes(a.account_id)" :aria-controls="'history-'+a.account_id" @click.stop="expanded=toggle(expanded,a.account_id)"><UiIcon name="chevron-right" class="chev" /><span class="name" :title="masked ? '账户已脱敏' : a.name">{{ a.name }}</span></button>
@@ -479,7 +481,7 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="plAllSelected" :indeterminate="plSomeSelected" :disabled="plBatch || !selectableAccounts.length" @change="selectAllPelican(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>画面预览</div><div>启用</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="a in visibleAccounts" :key="a.account_id" class="row" :class="{open:plExpanded.includes(a.account_id)}">
+          <article v-for="a in displayAccounts" :key="a.account_id" class="row" :class="{open:plExpanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="plExpanded=toggle(plExpanded,a.account_id)">
               <label class="select-cell" @click.stop><input type="checkbox" :checked="plSelected.includes(a.account_id)" :aria-label="'选择 '+a.name" :disabled="!a.enabled || plBatch" @change="plSelected=toggle(plSelected,a.account_id)" /></label>
               <div class="credential">
@@ -570,7 +572,7 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="auAllSelected" :indeterminate="auSomeSelected" :disabled="auBatch || !selectableAccounts.length" @change="selectAllAudio(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>最近 20 次</div><div>启用</div><div title="所有检测方式共用该账号的巡检开关">参与巡检</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="a in visibleAccounts" :key="a.account_id" class="row" :class="{open:auExpanded.includes(a.account_id)}">
+          <article v-for="a in displayAccounts" :key="a.account_id" class="row" :class="{open:auExpanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="auExpanded=toggle(auExpanded,a.account_id)">
               <label class="select-cell" @click.stop><input type="checkbox" :checked="auSelected.includes(a.account_id)" :aria-label="'选择 '+a.name" :disabled="!a.enabled || auBatch" @change="auSelected=toggle(auSelected,a.account_id)" /></label>
               <div class="credential">
