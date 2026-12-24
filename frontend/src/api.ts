@@ -17,7 +17,7 @@ export interface DisableRecord {
 }
 export interface Account {
   account_id: string; name: string; email?: string; enabled: boolean; plan_type?: string
-  next_inspection_at_ms?: number
+  updated_at_ms: number; scheduling: boolean; next_inspection_at_ms?: number
   group_ids: string[]; running: boolean; version: number | null
   state: { results?: Result[]; verdict?: string; last_disable?: DisableRecord; inspection_enabled?: boolean; next_at_ms?: number }
   pelicans: PelicanResult[]; pelican_running: boolean

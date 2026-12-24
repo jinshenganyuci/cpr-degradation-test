@@ -3,8 +3,8 @@
   "name": "degradation-test",
   "displayName": "降智测试",
   "publisher": "community",
-  "version": "1.1.5",
-  "description": "糖果、鹈鹕和音频快检。自动巡检判定降级时默认停用对应账号，可在设置中关闭。",
+  "version": "1.1.6",
+  "description": "糖果、鹈鹕和音频快检。可直接启用或停用账号。自动巡检判定降级时默认停用对应账号，可在设置中关闭。",
   "license": "GPL-3.0-only",
   "author": "Degradation Test contributors",
   "engines": {

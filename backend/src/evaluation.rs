@@ -1,5 +1,5 @@
 //! 糖果、鹈鹕与音频快检降智测试、历史与自动巡检，复用宿主账号、执行租约、代理和用量链
-use crate::{RunKind, Running, audio, disable, pelican, state::*, window::InspectionWindow};
+use crate::{RunKind, Running, audio, pelican, scheduling, state::*, window::InspectionWindow};
 use chrono::Utc;
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
@@ -64,6 +64,7 @@ pub fn registration() -> ManagementRegistration {
         ("POST", "audio-run"),
         ("POST", "settings"),
         ("POST", "account"),
+        ("POST", "scheduling"),
         ("POST", "import"),
     ]
     .into_iter()
@@ -138,7 +139,7 @@ async fn accounts(host: &HostClient) -> Result<Vec<Value>, PluginFault> {
             })
             .await?;
         for a in p.accounts {
-            groups.insert(a.account_id, a.group_ids);
+            groups.insert(a.account_id, (a.group_ids, a.updated_at_ms));
         }
         cursor = p.next_cursor;
         if cursor.is_none() {
@@ -168,7 +169,9 @@ async fn accounts(host: &HostClient) -> Result<Vec<Value>, PluginFault> {
         for a in p.accounts {
             let id = a.account_id.clone();
             let mut v = serde_json::to_value(a).map_err(|_| fault("账号响应无效"))?;
-            v["group_ids"] = json!(groups.get(&id).cloned().unwrap_or_default());
+            let (ids, updated) = groups.remove(&id).unwrap_or_default();
+            v["group_ids"] = json!(ids);
+            v["updated_at_ms"] = json!(updated);
             out.push(v);
         }
         cursor = p.next_cursor;
@@ -298,6 +301,7 @@ async fn route(
                 );
                 let active = running.lock().unwrap().get(&id).copied();
                 a["running"] = json!(active == Some(RunKind::Candy));
+                a["scheduling"] = json!(active == Some(RunKind::Scheduling));
                 a["pelican_running"] = json!(active == Some(RunKind::Pelican));
                 a["audio_running"] = json!(active == Some(RunKind::Audio));
                 list.push(a);
@@ -361,6 +365,23 @@ async fn route(
             let version = put(host, "settings", body["expected_version"].as_u64(), value).await?;
             Ok(json!({"version":version}))
         }
+        ("POST", "scheduling") => {
+            let id = text(&body, "account_id")?;
+            let _guard = acquire(running, id, RunKind::Scheduling)?;
+            let account = accounts(host)
+                .await?
+                .into_iter()
+                .find(|a| a["account_id"] == id && a["provider_id"] == "openai")
+                .ok_or_else(|| fault("账号不存在"))?;
+            let enabled = requested_change(&body, &account)?;
+            match scheduling::set_enabled(host, id, enabled).await {
+                scheduling::Outcome::Enabled | scheduling::Outcome::Disabled => {
+                    Ok(json!({"enabled": enabled}))
+                }
+                scheduling::Outcome::Rejected => Err(fault("CPR 拒绝了账号启停请求")),
+                _ => Err(fault("启停结果未确认，请刷新核对账号状态")),
+            }
+        }
         ("POST", "account") => {
             let id = text(&body, "account_id")?;
             if !accounts(host).await?.iter().any(|a| a["account_id"] == id) {
@@ -397,7 +418,7 @@ async fn route(
                 .find(|a| a["account_id"] == id)
                 .ok_or_else(|| fault("账号不存在"))?;
             if a["enabled"] != true {
-                return Err(fault("账户已停用，请先在账号管理中启用"));
+                return Err(fault("账号已停用，请先打开「启用」开关"));
             }
             let _guard = acquire(running, id, RunKind::Candy)?;
             for n in 0..runs {
@@ -430,7 +451,7 @@ async fn route(
                 .find(|a| a["account_id"] == id)
                 .ok_or_else(|| fault("账号不存在"))?;
             if a["enabled"] != true {
-                return Err(fault("账户已停用，请先在账号管理中启用"));
+                return Err(fault("账号已停用，请先打开「启用」开关"));
             }
             let guard = acquire(running, id, RunKind::Pelican)?;
             let (_, saved) = get(host, &pelican_key(id)).await?;
@@ -507,7 +528,7 @@ async fn route(
                 .find(|a| a["account_id"] == id)
                 .ok_or_else(|| fault("账号不存在"))?;
             if a["enabled"] != true {
-                return Err(fault("账户已停用，请先在账号管理中启用"));
+                return Err(fault("账号已停用，请先打开「启用」开关"));
             }
             let _guard = acquire(running, id, RunKind::Audio)?;
             let (_, saved) = get(host, &audio_key(id)).await?;
@@ -554,6 +575,23 @@ async fn route(
     }
 }
 
+// 手动操作只更新宿主的 enabled，不修改插件的参与开关、巡检时间或历史。
+fn requested_change(body: &Value, account: &Value) -> Result<bool, PluginFault> {
+    let enabled = body["enabled"]
+        .as_bool()
+        .ok_or_else(|| fault("开关值无效"))?;
+    if account["enabled"].as_bool() != Some(!enabled)
+        || account["updated_at_ms"].as_i64().is_none_or(|t| t <= 0)
+        || body["expected_updated_at_ms"] != account["updated_at_ms"]
+    {
+        return Err(PluginFault::new(
+            ErrorCode::Conflict,
+            "账号状态已变化，请刷新后重试",
+        ));
+    }
+    Ok(enabled)
+}
+
 struct Guard {
     running: Running,
     id: String,
@@ -570,6 +608,7 @@ fn acquire(running: Running, id: &str, kind: RunKind) -> Result<Guard, PluginFau
             RunKind::Candy => "糖果测试",
             RunKind::Pelican => "鹈鹕测试",
             RunKind::Audio => "音频快检",
+            RunKind::Scheduling => "账号启停",
         };
         return Err(PluginFault::new(
             ErrorCode::Conflict,
@@ -1291,7 +1330,7 @@ async fn disable_if_current(
     account: &Value,
     config: &Value,
     settings_version: Option<u64>,
-) -> Result<disable::Outcome, PluginFault> {
+) -> Result<scheduling::Outcome, PluginFault> {
     // 模型请求可能持续数分钟。配置、凭据版本或巡检范围变化时放弃本轮操作。
     let current = accounts(host).await?;
     let (version, _) = get(host, "settings").await?;
@@ -1304,9 +1343,9 @@ async fn disable_if_current(
                 && in_scope(a, config)
         })
     {
-        return Ok(disable::Outcome::Skipped);
+        return Ok(scheduling::Outcome::Skipped);
     }
-    Ok(disable::account(host, id).await)
+    Ok(scheduling::set_enabled(host, id, false).await)
 }
 
 async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Result<(), PluginFault> {
@@ -1417,7 +1456,7 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
         let action = if should_disable(&config, round_verdict) {
             let outcome = disable_if_current(host, id, &a, &config, settings_version)
                 .await
-                .unwrap_or(disable::Outcome::Skipped);
+                .unwrap_or(scheduling::Outcome::Skipped);
             Some(json!({"time": Utc::now().to_rfc3339(), "outcome": outcome, "mode": mode}))
         } else {
             None
@@ -1448,6 +1487,22 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scheduling_requires_a_fresh_account_and_an_explicit_change() {
+        for enabled in [false, true] {
+            let account = json!({"enabled":!enabled,"updated_at_ms":9});
+            let mut body = json!({"enabled":enabled,"expected_updated_at_ms":9});
+            assert_eq!(requested_change(&body, &account).unwrap(), enabled);
+            body["expected_updated_at_ms"] = json!(8);
+            assert!(requested_change(&body, &account).is_err());
+            body["expected_updated_at_ms"] = json!(9);
+            body["enabled"] = json!(!enabled);
+            assert!(requested_change(&body, &account).is_err());
+            body["enabled"] = json!("false");
+            assert!(requested_change(&body, &account).is_err());
+        }
+    }
+
     #[test]
     fn only_confirmed_degradation_in_an_enabled_scored_mode_disables() {
         let mut config = settings(json!({"enabled": true}));
@@ -1495,6 +1550,7 @@ mod tests {
     fn running_lock_is_mutually_exclusive_across_candy_pelican_and_audio() {
         let running: Running = Default::default();
         let guard = acquire(running.clone(), "acct-1", RunKind::Pelican).unwrap();
+        assert!(acquire(running.clone(), "acct-1", RunKind::Scheduling).is_err());
         assert!(acquire(running.clone(), "acct-1", RunKind::Candy).is_err());
         assert!(acquire(running.clone(), "acct-1", RunKind::Audio).is_err());
         drop(guard);
