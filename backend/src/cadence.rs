@@ -1,0 +1,128 @@
+//! 自动巡检按账号计时。单轮内的糖果重试不经过这里的到期判断。
+use chrono::DateTime;
+use serde_json::{Value, json};
+use std::{collections::hash_map::RandomState, hash::BuildHasher};
+
+pub const MIN_MINUTES: i64 = 30;
+pub const MAX_MINUTES: i64 = 60;
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
+
+fn bounds(anchor: i64) -> (i64, i64) {
+    // 北京时间为 UTC+8，整点与 UTC 对齐。保留秒与毫秒，避免向下取整提前执行。
+    let next_hour = anchor.saturating_add(HOUR - anchor.rem_euclid(HOUR));
+    let lower = next_hour.max(anchor.saturating_add(MIN_MINUTES * MINUTE));
+    (lower, anchor.saturating_add(MAX_MINUTES * MINUTE))
+}
+
+fn sample(anchor: i64, draw: u64) -> i64 {
+    let (lower, upper) = bounds(anchor);
+    lower + (draw % (upper - lower + 1) as u64) as i64
+}
+
+/// 先用开轮时间占位，正常收尾时按最后一次检测结束时间重新计时。
+pub fn schedule(state: &mut Value, id: &str, anchor: i64) {
+    let draw = RandomState::new().hash_one((id, anchor));
+    state["last_inspection_at_ms"] = json!(anchor);
+    state["next_at_ms"] = json!(sample(anchor, draw));
+}
+
+pub fn scheduled(state: &Value) -> Option<i64> {
+    let anchor = state["last_inspection_at_ms"].as_i64()?;
+    let (lower, upper) = bounds(anchor);
+    Some(
+        state["next_at_ms"]
+            .as_i64()
+            .unwrap_or(upper)
+            .clamp(lower, upper),
+    )
+}
+
+/// 旧版只有下一轮时间。优先从三种检测的自动记录还原上轮结束时间。
+/// 升级前后可能多次刷新页面，迁移采用与账号和结束时间绑定的固定随机偏移。
+pub fn legacy_due(id: &str, state: &Value, pelican: &Value, audio: &Value) -> Option<i64> {
+    let anchor = [state, pelican, audio]
+        .into_iter()
+        .filter_map(|s| s["results"].as_array())
+        .flatten()
+        .filter(|r| r["inspection"] == true)
+        .filter_map(|r| {
+            let start = DateTime::parse_from_rfc3339(r["time"].as_str()?).ok()?;
+            let elapsed = r["duration_ms"].as_i64().unwrap_or(0).max(0);
+            start.timestamp_millis().checked_add(elapsed)
+        })
+        .max()
+        // 历史被清空时按旧版最短可配间隔 1 分钟保守推算，避免过早复测。
+        .or_else(|| state["next_at_ms"].as_i64()?.checked_sub(MINUTE))?;
+    let seed = format!("inspection-v1:{id}:{anchor}");
+    let digest = crate::window::sha256(seed.as_bytes());
+    let draw = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    Some(sample(anchor, draw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_minute_positions_stay_in_the_next_hour_for_every_draw() {
+        for sec in 0..3600 {
+            for ms in [0, 1, 999] {
+                let anchor = 23 * HOUR + sec * 1000 + ms;
+                let (lo, hi) = bounds(anchor);
+                assert_eq!(lo, (24 * HOUR).max(anchor + 30 * MINUTE));
+                assert_eq!(hi, anchor + HOUR);
+                for draw in [0, 1, 123456789, u64::MAX] {
+                    let next = sample(anchor, draw);
+                    assert_eq!(next / HOUR, 24);
+                    assert!((30 * MINUTE..=HOUR).contains(&(next - anchor)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_hour_and_inclusive_endpoints() {
+        assert_eq!(bounds(10 * HOUR), (11 * HOUR, 11 * HOUR));
+        assert_eq!(
+            bounds(10 * HOUR + 10 * MINUTE),
+            (11 * HOUR, 11 * HOUR + 10 * MINUTE)
+        );
+        let t = 10 * HOUR + 40 * MINUTE + 987;
+        assert_eq!(sample(t, 0), t + 30 * MINUTE);
+        assert_eq!(sample(t, (30 * MINUTE) as u64), t + HOUR);
+        assert_ne!(sample(t, 42), sample(t, 43));
+    }
+
+    #[test]
+    fn account_timers_survive_reload_and_never_run_early() {
+        let mut a = json!({"inspection_enabled":true});
+        let mut b = json!({});
+        schedule(&mut a, "a", 10 * HOUR + 5 * MINUTE);
+        schedule(&mut b, "b", 11 * HOUR + 45 * MINUTE);
+        let reload: Value = serde_json::from_str(&a.to_string()).unwrap();
+        assert_eq!(scheduled(&a), scheduled(&reload));
+        assert!(scheduled(&a).unwrap() < scheduled(&b).unwrap());
+        assert_eq!(a["inspection_enabled"], true);
+        a["next_at_ms"] = json!(10 * HOUR + 35 * MINUTE);
+        assert_eq!(scheduled(&a), Some(11 * HOUR));
+        a["next_at_ms"] = json!(15 * HOUR);
+        assert_eq!(scheduled(&a), Some(11 * HOUR + 5 * MINUTE));
+    }
+
+    #[test]
+    fn migrate_all_modes_ignoring_manual_results_and_old_half_hour_deadline() {
+        let state = json!({"next_at_ms":2400000,"results":[
+            {"inspection":true,"time":"1970-01-01T08:10:00+08:00","duration_ms":5000},
+            {"inspection":false,"time":"1970-01-01T08:59:00+08:00"}]});
+        let pl = json!({"results":[{"inspection":true,"time":"1970-01-01T00:43:00Z"}]});
+        let audio = json!({"results":[{"inspection":true,"time":"1970-01-01T00:59:59Z","duration_ms":1000}]});
+        let empty = json!({});
+        let old = legacy_due("a", &state, &empty, &empty).unwrap();
+        assert!((HOUR..=HOUR + 10 * MINUTE + 5000).contains(&old));
+        assert_eq!(legacy_due("a", &state, &empty, &empty), Some(old));
+        assert!(legacy_due("a", &state, &pl, &empty).unwrap() >= 73 * MINUTE);
+        assert_eq!(legacy_due("a", &state, &pl, &audio), Some(2 * HOUR));
+        assert_eq!(legacy_due("a", &empty, &empty, &empty), None);
+    }
+}

@@ -39,7 +39,7 @@ const batch = ref(false)
 const stopBatch = ref(false)
 const expanded = ref<string[]>([])
 const showPrompt = ref(false)
-const draft = reactive<Settings>({ enabled:false, disable_on_degraded:true, sign_out_on_degraded:false, inspection_mode:'candy', pelican_variant:'original', client_key_id:'', group_id:'', model:'gpt-6.1-sol',effort:'low',min_wait_minutes:30,max_wait_minutes:30,max_tests_per_account:3,inspection_start:'07:00',inspection_end:'01:00' })
+const draft = reactive<Settings>({ enabled:false, disable_on_degraded:true, sign_out_on_degraded:false, inspection_mode:'candy', pelican_variant:'original', client_key_id:'', group_id:'', model:'gpt-6.1-sol',effort:'low',min_wait_minutes:30,max_wait_minutes:60,max_tests_per_account:3,inspection_start:'07:00',inspection_end:'01:00' })
 const draftRevision = ref<number|null>(null)
 const inspectionModeOptions: { value: InspectionMode; label: string }[] = [
   { value: 'candy', label: '糖果题' },
@@ -682,8 +682,12 @@ onUpdated(() => {
               </p>
             </div>
             <p class="settings-note settings-span">自动巡检优先使用中转网关的开放时段。无法读取网关时，使用插件的备用巡检时段。</p>
-            <label class="field"><span>最短等待（分钟）</span><input v-model.number="draft.min_wait_minutes" type="number" min="1" max="10080" required aria-label="最短等待分钟" /></label><label class="field"><span>最长等待（分钟）</span><input v-model.number="draft.max_wait_minutes" type="number" :min="draft.min_wait_minutes" max="10080" required aria-label="最长等待分钟" /></label>
-            <label v-if="draft.inspection_mode === 'candy'" class="field"><span>每账户最多测试次数</span><input v-model.number="draft.max_tests_per_account" type="number" min="1" max="10" required aria-label="每账户最多测试次数" /></label>
+            <div class="field settings-span">
+              <span>每个账号的巡检间隔 · 随机 30～60 分钟</span>
+              <p class="settings-note">同一账号每个自然小时最多开始一轮，不同账号独立计时。例如 10:10 结束，下轮安排在 11:00～11:10。遇到暂停时段或排队会顺延，手动测试不影响计时。</p>
+              <p v-if="draft.inspection_mode === 'candy'" class="settings-note">同一轮答错会立即重试，答对即结束。等待时间从本轮结束时算起。</p>
+            </div>
+            <label v-if="draft.inspection_mode === 'candy'" class="field"><span>每账号每轮最多测试次数</span><input v-model.number="draft.max_tests_per_account" type="number" min="1" max="10" required aria-label="每账号每轮最多测试次数" /></label>
             <label v-else-if="draft.inspection_mode === 'pelican'" class="field"><span>鹈鹕测试版本</span><span class="native-select"><select v-model="draft.pelican_variant" aria-label="巡检鹈鹕版本"><option v-for="v in snapshot.pelican_variants" :key="v.id" :value="v.id">{{ v.label }}</option></select></span></label>
             <label v-else class="field"><span>每账户请求次数</span><input value="固定 1 次（不重试）" readonly aria-label="音频快检次数" /></label>
             <label class="field"><span>账户分组</span><span class="native-select"><select v-model="draft.group_id" aria-label="巡检账户分组"><option v-for="g in groupOptions" :key="g.value" :value="g.value">{{ g.label }}</option></select></span></label>

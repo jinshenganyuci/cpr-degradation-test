@@ -1,6 +1,7 @@
 //! 糖果、鹈鹕与音频快检降智测试、历史与自动巡检，复用宿主账号、执行租约、代理和用量链
 use crate::{
-    RunKind, Running, audio, devices, pelican, scheduling, state::*, window::InspectionWindow,
+    RunKind, Running, audio, cadence, devices, pelican, scheduling, state::*,
+    window::InspectionWindow,
 };
 use chrono::Utc;
 use gateway_plugin_sdk::{
@@ -18,7 +19,7 @@ use std::{
 const MAX_CONCURRENT_PELICANS: usize = 6;
 const RECONCILE_MAX_RESIDENT: Duration = Duration::from_secs(1200);
 const PELICAN_ACCEPT_MIN_BUDGET: Duration = Duration::from_secs(660);
-const CANDY_TICK_INTERVAL: Duration = Duration::from_secs(30);
+const INSPECTION_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) struct PelicanJob {
     account_id: String,
@@ -254,16 +255,11 @@ fn validate_settings(v: &Value) -> Result<(), PluginFault> {
     if pelican::find_variant(variant).is_none() {
         return Err(fault("鹈鹕测试版本无效"));
     }
-    let min = v["min_wait_minutes"].as_u64().unwrap_or(0);
-    let max = v["max_wait_minutes"].as_u64().unwrap_or(0);
-    if min < 1
-        || max < min
-        || max > 10080
-        || !(1..=10).contains(&v["max_tests_per_account"].as_u64().unwrap_or(0))
+    if !(1..=10).contains(&v["max_tests_per_account"].as_u64().unwrap_or(0))
         || !v["enabled"].is_boolean()
         || !v["disable_on_degraded"].is_boolean()
     {
-        return Err(fault("巡检间隔或测试次数无效"));
+        return Err(fault("巡检开关或测试次数无效"));
     }
     Ok(())
 }
@@ -294,7 +290,9 @@ async fn route(
                 let (v, state) = get(host, &account_key(&id)).await?;
                 let (_, pl_state) = get(host, &pelican_key(&id)).await?;
                 let (_, audio_state) = get(host, &audio_key(&id)).await?;
-                if let Some(due) = state["next_at_ms"].as_i64() {
+                if let Some(due) = cadence::scheduled(&state)
+                    .or_else(|| cadence::legacy_due(&id, &state, &pl_state, &audio_state))
+                {
                     a["next_inspection_at_ms"] = json!(window.next_allowed(due.max(now)));
                 }
                 a["state"] = state;
@@ -410,8 +408,6 @@ async fn route(
         ("POST", "run") => {
             let mut config = settings(body.clone());
             config["enabled"] = json!(false);
-            config["min_wait_minutes"] = json!(30);
-            config["max_wait_minutes"] = json!(30);
             config["max_tests_per_account"] = json!(1);
             validate_settings(&config)?;
             let id = text(&body, "account_id")?;
@@ -1228,7 +1224,7 @@ pub async fn reconcile(
 ) -> Result<(), PluginFault> {
     let started = tokio::time::Instant::now();
     let mut pelican_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
-    let mut candy_task: Option<tokio::task::JoinHandle<Result<(), PluginFault>>> = None;
+    let mut candy_task: Option<tokio::task::JoinHandle<Result<Duration, PluginFault>>> = None;
     let mut next_candy = started;
 
     let can_accept_work = |started: tokio::time::Instant, host: &HostClient| -> bool {
@@ -1302,13 +1298,14 @@ pub async fn reconcile(
             biased;
             () = cancellation.cancelled() => {}
             Some(_) = pelican_tasks.join_next(), if !pelican_tasks.is_empty() => {}
-            _ = async {
-                if let Some(task) = candy_task.as_mut() {
-                    let _ = task.await;
+            delay = async {
+                match candy_task.as_mut() {
+                    Some(task) => task.await.ok().and_then(Result::ok),
+                    None => None,
                 }
             }, if candy_task.is_some() => {
                 candy_task = None;
-                next_candy = tokio::time::Instant::now() + CANDY_TICK_INTERVAL;
+                next_candy = tokio::time::Instant::now() + delay.unwrap_or(INSPECTION_POLL_INTERVAL);
             }
             () = queue.notified(), if accepting && pelican_tasks.len() < MAX_CONCURRENT_PELICANS => {}
             () = tokio::time::sleep_until(wait_until) => {}
@@ -1395,12 +1392,12 @@ fn device_action(
 async fn save_inspection(
     host: &HostClient,
     id: &str,
-    next_at_ms: i64,
+    finished_at: i64,
     action: Option<&Value>,
 ) -> Result<(), PluginFault> {
     for _ in 0..5 {
         let (v, mut saved) = get(host, &account_key(id)).await?;
-        saved["next_at_ms"] = json!(next_at_ms);
+        cadence::schedule(&mut saved, id, finished_at);
         if let Some(action) = action {
             saved["last_disable"] = action.clone();
         }
@@ -1437,29 +1434,47 @@ async fn save_device_outcome(
     Err(PluginFault::new(ErrorCode::Conflict, "登出结果保存冲突"))
 }
 
-async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Result<(), PluginFault> {
+async fn reconcile_inspection_once(
+    host: &HostClient,
+    running: Running,
+) -> Result<Duration, PluginFault> {
     let (settings_version, s) = get(host, "settings").await?;
     let config = settings(s);
     if config["enabled"] != true {
-        return Ok(());
+        return Ok(INSPECTION_POLL_INTERVAL);
     }
     validate_settings(&config)?;
     if !effective_inspection_window(&config)
         .await
         .is_open(Utc::now().timestamp_millis())
     {
-        return Ok(());
+        return Ok(INSPECTION_POLL_INTERVAL);
     }
     let mode = config["inspection_mode"].as_str().unwrap_or("candy");
+    let mut wake = tokio::time::Instant::now() + INSPECTION_POLL_INTERVAL;
     for a in accounts(host).await? {
         if !in_scope(&a, &config) {
             continue;
         }
         let id = a["account_id"].as_str().unwrap();
-        let (_, saved) = get(host, &account_key(id)).await?;
-        if saved["inspection_enabled"] == false
-            || saved["next_at_ms"].as_i64().unwrap_or(0) > Utc::now().timestamp_millis()
-        {
+        let (revision, mut saved) = get(host, &account_key(id)).await?;
+        if saved["inspection_enabled"] == false {
+            continue;
+        }
+        let due = match cadence::scheduled(&saved) {
+            Some(t) => Some(t),
+            None => {
+                let (_, pl) = get(host, &pelican_key(id)).await?;
+                let (_, audio) = get(host, &audio_key(id)).await?;
+                cadence::legacy_due(id, &saved, &pl, &audio)
+            }
+        };
+        let now = Utc::now().timestamp_millis();
+        if let Some(at) = due.filter(|at| *at > now) {
+            let remaining = Duration::from_millis((at - now) as u64);
+            if remaining < INSPECTION_POLL_INTERVAL {
+                wake = wake.min(tokio::time::Instant::now() + remaining);
+            }
             continue;
         }
         let kind = match mode {
@@ -1470,6 +1485,21 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
         let Ok(_guard) = acquire(running.clone(), id, kind) else {
             continue;
         };
+        // 发请求前用当前账号的版本占位。并发冲突或写入失败时，本轮不发请求。
+        // 重启或宿主取消任务也不能让同一账号马上再开一轮。
+        if get(host, "settings").await?.0 != settings_version
+            || !effective_inspection_window(&config)
+                .await
+                .is_open(Utc::now().timestamp_millis())
+        {
+            return Ok(INSPECTION_POLL_INTERVAL);
+        }
+        cadence::schedule(&mut saved, id, Utc::now().timestamp_millis());
+        match put(host, &account_key(id), revision, saved).await {
+            Ok(_) => {}
+            Err(e) if e.code == ErrorCode::Conflict => continue,
+            Err(e) => return Err(e),
+        }
         // 只使用本轮自动巡检已保存的判定，手动测试和旧记录不会触发停用。
         let round_verdict = match mode {
             "audio" => {
@@ -1516,7 +1546,8 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
                             .await
                             .is_open(Utc::now().timestamp_millis())
                     {
-                        return Ok(());
+                        // 设置或开放时段在重试期间变化，仍要从本轮结束时计时。
+                        break;
                     }
                     let r = execute(
                         host,
@@ -1541,12 +1572,11 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
                 verdict
             }
         };
-        let min = config["min_wait_minutes"].as_i64().unwrap_or(30);
-        let max = config["max_wait_minutes"].as_i64().unwrap_or(min);
-        let now = Utc::now().timestamp_millis();
-        let next = now + (min + now.rem_euclid(max - min + 1)) * 60000;
+        let finished_at = Utc::now().timestamp_millis();
         if !should_disable(&config, round_verdict) {
-            return save_inspection(host, id, next, None).await;
+            save_inspection(host, id, finished_at, None).await?;
+            // 其他账号可能也已到期，无需再固定等 30 秒。
+            return Ok(Duration::ZERO);
         }
         // 所有账号操作均在 CAS 重试循环以外，仅处理当前已落库的判定。
         let outcome = if still_current(host, id, &a, &config, settings_version, true).await {
@@ -1559,7 +1589,7 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
         if let Some(status) = sign_out {
             action["sign_out"] = json!(status);
         }
-        save_inspection(host, id, next, Some(&action)).await?;
+        save_inspection(host, id, finished_at, Some(&action)).await?;
         if sign_out == Some(devices::Outcome::Pending) {
             let result = devices::sign_out_all(
                 host,
@@ -1569,9 +1599,9 @@ async fn reconcile_inspection_once(host: &HostClient, running: Running) -> Resul
             .await;
             save_device_outcome(host, id, &action, result).await?;
         }
-        return Ok(());
+        return Ok(Duration::ZERO);
     }
-    Ok(())
+    Ok(wake.saturating_duration_since(tokio::time::Instant::now()))
 }
 
 #[cfg(test)]
@@ -1693,12 +1723,18 @@ mod tests {
         }
     }
     #[test]
-    fn invalid_inspection_budget_is_rejected() {
-        let mut s =
-            settings(json!({"client_key_id":"key","min_wait_minutes":30,"max_wait_minutes":29}));
-        assert!(validate_settings(&s).is_err());
-        s["max_wait_minutes"] = json!(30);
-        assert!(validate_settings(&s).is_ok());
+    fn legacy_intervals_are_replaced_without_changing_retry_limits() {
+        for max in [29, 30, 60, 90] {
+            let mut s = settings(
+                json!({"client_key_id":"key","min_wait_minutes":30,"max_wait_minutes":max}),
+            );
+            assert_eq!(s["min_wait_minutes"], 30);
+            assert_eq!(s["max_wait_minutes"], 60);
+            assert_eq!(s["max_tests_per_account"], 3);
+            assert!(validate_settings(&s).is_ok());
+            s["max_tests_per_account"] = json!(0);
+            assert!(validate_settings(&s).is_err());
+        }
     }
     #[test]
     fn running_lock_is_mutually_exclusive_across_candy_pelican_and_audio() {

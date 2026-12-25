@@ -12,7 +12,7 @@ const BEIJING_OFFSET_MS: i64 = 8 * 60 * MINUTE_MS;
 pub const DEFAULT_JITTER_MINUTES: i64 = 30;
 
 /// 纯 Rust SHA-256（无额外依赖），与 Python `hashlib.sha256` 逐字节一致
-fn sha256(input: &[u8]) -> [u8; 32] {
+pub(super) fn sha256(input: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,

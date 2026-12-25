@@ -1,4 +1,5 @@
 //! 插件私有状态通过宿主版本校验读写，历史按账号保存
+use crate::cadence;
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
     call::host::*,
@@ -106,8 +107,6 @@ pub fn settings(value: Value) -> Value {
         "group_id": "",
         "model": "gpt-6.1-sol",
         "effort": "low",
-        "min_wait_minutes": 30,
-        "max_wait_minutes": 30,
         "max_tests_per_account": 3,
         "inspection_start": "07:00",
         "inspection_end": "01:00"
@@ -117,6 +116,9 @@ pub fn settings(value: Value) -> Value {
             defaults[k] = v.clone();
         }
     }
+    // 兼容旧管理端的字段，升级时不再沿用 30/30 等旧间隔。
+    defaults["min_wait_minutes"] = json!(cadence::MIN_MINUTES);
+    defaults["max_wait_minutes"] = json!(cadence::MAX_MINUTES);
     defaults
 }
 
