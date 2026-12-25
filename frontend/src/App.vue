@@ -19,6 +19,7 @@ function selectTab(name: string) {
 }
 const loading = ref(false)
 const saving = ref(false)
+const signOutDialog = ref<HTMLDialogElement>()
 const error = ref('')
 const refreshError = ref('')
 const notice = ref('')
@@ -38,7 +39,7 @@ const batch = ref(false)
 const stopBatch = ref(false)
 const expanded = ref<string[]>([])
 const showPrompt = ref(false)
-const draft = reactive<Settings>({ enabled:false, disable_on_degraded:true, inspection_mode:'candy', pelican_variant:'original', client_key_id:'', group_id:'', model:'gpt-6.1-sol',effort:'low',min_wait_minutes:30,max_wait_minutes:30,max_tests_per_account:3,inspection_start:'07:00',inspection_end:'01:00' })
+const draft = reactive<Settings>({ enabled:false, disable_on_degraded:true, sign_out_on_degraded:false, inspection_mode:'candy', pelican_variant:'original', client_key_id:'', group_id:'', model:'gpt-6.1-sol',effort:'low',min_wait_minutes:30,max_wait_minutes:30,max_tests_per_account:3,inspection_start:'07:00',inspection_end:'01:00' })
 const draftRevision = ref<number|null>(null)
 const inspectionModeOptions: { value: InspectionMode; label: string }[] = [
   { value: 'candy', label: '糖果题' },
@@ -50,14 +51,21 @@ const inspectionStatus = computed(() => {
   const settings = snapshot.value?.settings
   if (!settings?.enabled) return '自动巡检已关闭'
   const action = settings.inspection_mode === 'pelican' ? '仅归档'
+    : settings.sign_out_on_degraded && settings.disable_on_degraded ? '降级时停用并登出全部设备'
     : settings.disable_on_degraded ? '降级时停用账号' : '仅记录结果'
   return '自动巡检 · ' + inspectionModeLabel(settings.inspection_mode) + ' · ' + action
 })
 const disableLabels: Record<DisableRecord['outcome'], string> = {
   disabled: '已自动停用', skipped: '复核未通过', rejected: '宿主拒绝停用', unconfirmed: '停用结果未确认',
 }
+const signOutLabels: Record<NonNullable<DisableRecord['sign_out']>, string> = {
+  pending: '登出待确认', requested: '已提交全部设备登出请求', skipped: '已跳过登出',
+  unsupported: '不支持设备登出', list_failed: '设备查询失败，未登出',
+  reauthorize: '凭据失效，请重新授权', rejected: '登出请求被拒绝', unconfirmed: '登出结果未确认',
+}
 function disableSummary(record: DisableRecord) {
-  return '上次处理 · ' + time(record.time) + ' · ' + inspectionModeLabel(record.mode) + ' · ' + disableLabels[record.outcome]
+  const devices = record.sign_out ? ' · ' + signOutLabels[record.sign_out] : ''
+  return '上次处理 · ' + time(record.time) + ' · ' + inspectionModeLabel(record.mode) + ' · ' + disableLabels[record.outcome] + devices
 }
 const keyOptions = computed(() => (snapshot.value?.keys || []).filter(k => k.enabled).map(k => ({ value:k.id,label:k.name })))
 const effortOptions = ['none','minimal','low','medium','high','xhigh','max'].map(value => ({value,label:value}))
@@ -138,13 +146,19 @@ function reload() {
   void loadModels(activeKey.value)
   if (tab.value === 'settings') relay.value?.refresh()
 }
-async function save() {
-  if (!snapshot.value) return
+async function save(confirmed = false) {
+  if (!snapshot.value || saving.value) return
+  if (!draft.disable_on_degraded) draft.sign_out_on_degraded = false
+  if (draft.sign_out_on_degraded && !snapshot.value.settings.sign_out_on_degraded && !confirmed) {
+    signOutDialog.value?.showModal()
+    return
+  }
+  signOutDialog.value?.close()
   saving.value = true
   error.value = notice.value = ''
   try {
     const value = { ...draft }
-    const result = await request<{version:number}>('settings',{expected_version:draftRevision.value,value})
+    const result = await request<{version:number}>('settings',{expected_version:draftRevision.value,value,confirm_sign_out_all:confirmed})
     draftRevision.value = result.version
     snapshot.value.settings = value
     snapshot.value.settings_version = result.version
@@ -441,6 +455,7 @@ onUpdated(() => {
                   <time v-if="last(a)?.time" :datetime="last(a)?.time">{{ time(last(a)?.time) }}</time><span v-else>尚无记录</span>
                 </span>
               </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
+                <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabels[a.state.last_disable.sign_out] }}</span>
                 <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabels[a.state.last_disable.outcome] }}</span></div></div>
               <div class="latest"><template v-if="testing(a)"><span class="verdict"><UiIcon name="loader" class="spin" />测试中</span></template><template v-else-if="last(a)"><div class="latest-top"><span class="verdict" :class="resultKind(last(a))"><UiIcon :name="resultIcon(last(a))" />{{ resultLabel(last(a)) }}</span><span class="model-meta meta mono" :title="last(a)?.model+' / '+last(a)?.effort">{{ last(a)?.model }} / {{ last(a)?.effort }}</span></div><div class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((last(a)?.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric" title="输入 Token"><UiIcon name="arrow-down" />{{ last(a)?.input_tokens ?? '—' }}</span><span class="metric" title="输出 Token"><UiIcon name="arrow-up" />{{ last(a)?.output_tokens ?? '—' }}</span></div></template><span v-else class="none">尚未测试</span></div>
               <div class="row-meta" :class="{untested:!last(a)}"><div class="rate"><b class="mono">{{ rate(a) }}</b><small v-if="graded(a).length" class="mono">{{ graded(a).filter(r=>r.ok).length }}/{{ graded(a).length }}</small></div><div class="marks" aria-label="最近 20 次测试"><button v-for="r in a.state.results" :key="answerId(a,r)" class="mark-hit" type="button" :aria-describedby="tip?.id === answerId(a,r) ? 'active-result-details' : undefined"
@@ -583,6 +598,7 @@ onUpdated(() => {
                   </span>
                 </div>
                 <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
+                <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabels[a.state.last_disable.sign_out] }}</span>
                 <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabels[a.state.last_disable.outcome] }}</span></div>
               </div>
               <div class="latest">
@@ -633,7 +649,7 @@ onUpdated(() => {
       <section v-if="snapshot" v-show="tab==='settings'" id="settings-panel" role="tabpanel" aria-labelledby="tab-settings">
         <div class="panel-intro"><p>中转网关为可选服务，手动测试无需接入。以下时间均为北京时间。</p></div>
         <RelayHours v-if="relayMounted" ref="relay" class="relay-card" :fallback="snapshot.settings" @updated="refresh()" />
-        <form class="settings-form" @submit.prevent="save">
+        <form class="settings-form" @submit.prevent="save()">
           <section class="card settings-card"><div class="settings-card-header"><h2>自动巡检</h2><label class="switch"><input v-model="draft.enabled" type="checkbox" role="switch" aria-label="自动巡检" /><span>{{ draft.enabled ? '已开启' : '已关闭' }}</span></label></div><div class="settings-card-body settings-grid">
             <div class="field settings-span">
               <span>检测方式（每轮只运行一种）</span>
@@ -648,11 +664,21 @@ onUpdated(() => {
               </p>
             </div>
             <div v-if="draft.inspection_mode !== 'pelican'" class="settings-span disable-option">
-              <label class="switch"><input v-model="draft.disable_on_degraded" type="checkbox" role="switch" /><span>降级时停用账号</span></label>
+              <label class="switch"><input v-model="draft.disable_on_degraded" type="checkbox" role="switch" @change="!draft.disable_on_degraded && (draft.sign_out_on_degraded = false)" /><span>降级时停用账号</span></label>
               <p class="settings-note" aria-live="polite">
-                <template v-if="draft.disable_on_degraded">自动巡检判定降级后，CPR 会停止向该账号分配请求。账号和凭据保留，可在列表中打开「启用」开关恢复。即使是最后一个可用账号也会停用。</template>
+                <template v-if="draft.disable_on_degraded">自动巡检判定降级后，CPR 会停止向该账号分配请求。账号记录保留，可在列表中手动启用。即使是最后一个可用账号也会停用。</template>
                 <template v-else>只记录巡检结果，账号保持启用。</template>
                 手动测试、超时和无结论的请求都不会停用账号。
+              </p>
+            </div>
+            <div v-if="draft.inspection_mode !== 'pelican'" class="settings-span disable-option" :class="{ 'sign-out-active': draft.sign_out_on_degraded }">
+              <label class="switch">
+                <input v-model="draft.sign_out_on_degraded" type="checkbox" role="switch" :disabled="!draft.disable_on_degraded" aria-describedby="sign-out-note" />
+                <span>降级时登出全部设备</span>
+              </label>
+              <p id="sign-out-note" class="settings-note">
+                <template v-if="!draft.disable_on_degraded">请先开启「降级时停用账号」。</template>
+                仅限 OpenAI OAuth 账号。自动巡检确认降级并停用成功后，立即请求登出该账号的全部设备，包括当前设备。最多需 30 分钟生效，CPR 可能需要重新授权。手动测试和手动停用不会触发。
               </p>
             </div>
             <p class="settings-note settings-span">自动巡检优先使用中转网关的开放时段。无法读取网关时，使用插件的备用巡检时段。</p>
@@ -675,6 +701,14 @@ onUpdated(() => {
           </div></section>
           <div class="settings-save"><span role="status" class="meta">{{ saving ? '正在保存…' : '' }}</span><button class="btn" type="submit" :disabled="saving || !draft.client_key_id || (draft.inspection_mode !== 'audio' && !draft.model.trim())"><UiIcon :name="saving ? 'loader' : 'save'" :class="{spin:saving}" />保存巡检设置</button></div>
         </form>
+        <dialog ref="signOutDialog" class="confirm" aria-labelledby="sign-out-title" aria-describedby="sign-out-impact" @click.self="signOutDialog?.close()">
+          <h2 id="sign-out-title">开启自动登出全部设备？</h2>
+          <p id="sign-out-impact">今后每个参与巡检的 OpenAI OAuth 账号一旦被判定降级并自动停用，就会请求登出该账号的全部设备，包括当前设备。每次执行前不会再询问。设备可能需要重新登录，CPR 也可能需要重新授权。</p>
+          <div class="dialog-actions">
+            <button class="btn ghost" type="button" autofocus @click="signOutDialog?.close()">取消</button>
+            <button class="btn danger" type="button" @click="save(true)">确认开启并保存</button>
+          </div>
+        </dialog>
       </section>
       <ZPopover :model-value="!!tip" :reference-element="tip?.anchor" role="tooltip" placement="top"
         class="result-popover-host" transition="instant" @update:model-value="open => { if (!open) tip = null }">

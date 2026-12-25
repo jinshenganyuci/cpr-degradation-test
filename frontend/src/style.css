@@ -548,6 +548,8 @@ header h1>.icon { width:24px; height:24px; color:var(--accent-ink); }
 .masked .credential .name { filter:blur(5px); }
 .history-title { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
 .disable-option { display:grid; gap:8px; padding:14px 16px; border:1px solid var(--line); border-radius:12px; background:var(--sunken); }
+.disable-option.sign-out-active { border-color:var(--warning-line); background:var(--warning-soft); }
+.sign-out-active .switch span { color:var(--warning-ink); }
 .disable-option .switch { gap:10px; color:var(--ink); font-weight:600; justify-self:start; }
 .settings-note { margin:0; color:var(--muted); font-size:13px; line-height:1.7; }
 .global-flash { display:flex; align-items:center; gap:10px; }

@@ -99,6 +99,7 @@ pub fn settings(value: Value) -> Value {
     let mut defaults = json!({
         "enabled": false,
         "disable_on_degraded": true,
+        "sign_out_on_degraded": false,
         "inspection_mode": "candy",
         "pelican_variant": "original",
         "client_key_id": "",

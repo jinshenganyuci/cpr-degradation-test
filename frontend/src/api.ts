@@ -14,6 +14,7 @@ export interface AudioResult {
 export interface DisableRecord {
   time: string; mode: 'candy' | 'audio'
   outcome: 'disabled' | 'skipped' | 'rejected' | 'unconfirmed'
+  sign_out?: 'pending' | 'requested' | 'skipped' | 'unsupported' | 'list_failed' | 'reauthorize' | 'rejected' | 'unconfirmed'
 }
 export interface Account {
   account_id: string; name: string; email?: string; enabled: boolean; plan_type?: string
@@ -29,7 +30,7 @@ export interface PelicanResult {
   inspection?: boolean
 }
 export interface Settings {
-  enabled: boolean; disable_on_degraded: boolean; inspection_mode: InspectionMode; pelican_variant: string
+  enabled: boolean; disable_on_degraded: boolean; sign_out_on_degraded: boolean; inspection_mode: InspectionMode; pelican_variant: string
   client_key_id: string; group_id: string; model: string; effort: string
   inspection_start: string; inspection_end: string
   min_wait_minutes: number; max_wait_minutes: number; max_tests_per_account: number
