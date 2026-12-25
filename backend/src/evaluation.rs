@@ -1,6 +1,9 @@
 //! 糖果、鹈鹕与音频快检降智测试、历史与自动巡检，复用宿主账号、执行租约、代理和用量链
 use crate::{
-    RunKind, Running, audio, cadence, devices, pelican, scheduling, state::*,
+    RunKind, Running, audio, cadence, devices, pelican,
+    review::{SkipReason, check_target, in_group},
+    scheduling,
+    state::*,
     window::InspectionWindow,
 };
 use chrono::Utc;
@@ -1317,13 +1320,6 @@ fn in_scope(account: &Value, config: &Value) -> bool {
     account["provider_id"] == "openai" && account["enabled"] == true && in_group(account, config)
 }
 
-fn in_group(account: &Value, config: &Value) -> bool {
-    config["group_id"] == ""
-        || account["group_ids"]
-            .as_array()
-            .is_some_and(|g| g.contains(&config["group_id"]))
-}
-
 fn needs_confirmation(current: &Value, next: &Value) -> bool {
     next["sign_out_on_degraded"] == true && current["sign_out_on_degraded"] != true
 }
@@ -1335,40 +1331,44 @@ fn should_disable(config: &Value, verdict: Option<&str>) -> bool {
         && verdict == Some("degraded")
 }
 
-fn same_target(current: &Value, original: &Value, config: &Value, enabled: bool) -> bool {
-    current["account_id"] == original["account_id"]
-        && current["enabled"] == enabled
-        && current["provider_id"] == "openai"
-        && current["credential_revision"] == original["credential_revision"]
-        && current["authentication_kind"] == original["authentication_kind"]
-        && current["upstream_account_id"] == original["upstream_account_id"]
-        && current["upstream_user_id"] == original["upstream_user_id"]
-        && in_group(current, config)
-}
-
 async fn still_current(
     host: &HostClient,
     id: &str,
     account: &Value,
     config: &Value,
-    settings_version: Option<u64>,
     enabled: bool,
-) -> bool {
-    // 两次操作分别复核。第二次要确认账号仍为本轮停用的账号。
-    let Ok(current) = accounts(host).await else {
-        return false;
-    };
-    let Ok((version, _)) = get(host, "settings").await else {
-        return false;
-    };
-    let Ok((_, state)) = get(host, &account_key(id)).await else {
-        return false;
-    };
-    version == settings_version
-        && state["inspection_enabled"] != false
-        && current
+) -> Result<(), SkipReason> {
+    let check = || async {
+        let current = accounts(host).await.map_err(|_| SkipReason::ReadFailed)?;
+        let target = current
             .iter()
-            .any(|a| same_target(a, account, config, enabled))
+            .find(|a| a["account_id"] == id)
+            .ok_or(SkipReason::AccountMissing)?;
+        check_target(target, account, config, enabled)?;
+
+        let (_, stored) = get(host, "settings")
+            .await
+            .map_err(|_| SkipReason::ReadFailed)?;
+        // 只比较生效的配置。原样保存也会增加版本，真正改动仍须中止。
+        if settings(stored) != *config {
+            return Err(SkipReason::SettingsChanged);
+        }
+        let (revision, state) = get(host, &account_key(id))
+            .await
+            .map_err(|_| SkipReason::ReadFailed)?;
+        if revision.is_none() || state["inspection_enabled"] == false {
+            return Err(SkipReason::InspectionOff);
+        }
+        Ok(())
+    };
+    // 仅对读取失败完整重读一次。拒绝、换绑和任何有副作用的操作都不重试。
+    match check().await {
+        Err(SkipReason::ReadFailed) => {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            check().await
+        }
+        result => result,
+    }
 }
 
 fn device_action(
@@ -1417,14 +1417,20 @@ async fn save_device_outcome(
     host: &HostClient,
     id: &str,
     action: &Value,
-    outcome: devices::Outcome,
+    outcome: Result<devices::Outcome, SkipReason>,
 ) -> Result<(), PluginFault> {
     for _ in 0..5 {
         let (v, mut saved) = get(host, &account_key(id)).await?;
         if saved["last_disable"] != *action {
             return Ok(());
         }
-        saved["last_disable"]["sign_out"] = json!(outcome);
+        match outcome {
+            Ok(status) => saved["last_disable"]["sign_out"] = json!(status),
+            Err(reason) => {
+                saved["last_disable"]["sign_out"] = json!(devices::Outcome::Skipped);
+                saved["last_disable"]["skip_reason"] = json!(reason);
+            }
+        }
         match put(host, &account_key(id), v, saved).await {
             Ok(_) => return Ok(()),
             Err(e) if e.code == ErrorCode::Conflict => continue,
@@ -1438,7 +1444,7 @@ async fn reconcile_inspection_once(
     host: &HostClient,
     running: Running,
 ) -> Result<Duration, PluginFault> {
-    let (settings_version, s) = get(host, "settings").await?;
+    let (_, s) = get(host, "settings").await?;
     let config = settings(s);
     if config["enabled"] != true {
         return Ok(INSPECTION_POLL_INTERVAL);
@@ -1487,7 +1493,7 @@ async fn reconcile_inspection_once(
         };
         // 发请求前用当前账号的版本占位。并发冲突或写入失败时，本轮不发请求。
         // 重启或宿主取消任务也不能让同一账号马上再开一轮。
-        if get(host, "settings").await?.0 != settings_version
+        if settings(get(host, "settings").await?.1) != config
             || !effective_inspection_window(&config)
                 .await
                 .is_open(Utc::now().timestamp_millis())
@@ -1538,11 +1544,9 @@ async fn reconcile_inspection_once(
                 let max = config["max_tests_per_account"].as_u64().unwrap_or(3);
                 let mut verdict = None;
                 for n in 0..max {
-                    let (version, current) = get(host, "settings").await?;
-                    let current = settings(current);
-                    if version != settings_version
-                        || current["enabled"] != true
-                        || !effective_inspection_window(&current)
+                    let (_, current) = get(host, "settings").await?;
+                    if settings(current) != config
+                        || !effective_inspection_window(&config)
                             .await
                             .is_open(Utc::now().timestamp_millis())
                     {
@@ -1579,24 +1583,23 @@ async fn reconcile_inspection_once(
             return Ok(Duration::ZERO);
         }
         // 所有账号操作均在 CAS 重试循环以外，仅处理当前已落库的判定。
-        let outcome = if still_current(host, id, &a, &config, settings_version, true).await {
-            scheduling::set_enabled(host, id, false).await
-        } else {
-            scheduling::Outcome::Skipped
+        let review = still_current(host, id, &a, &config, true).await;
+        let outcome = match review {
+            Ok(()) => scheduling::set_enabled(host, id, false).await,
+            Err(_) => scheduling::Outcome::Skipped,
         };
         let sign_out = device_action(&config, &a, &outcome);
         let mut action = json!({"time": Utc::now().to_rfc3339(), "outcome": outcome, "mode": mode});
+        if let Err(reason) = review {
+            action["skip_reason"] = json!(reason);
+        }
         if let Some(status) = sign_out {
             action["sign_out"] = json!(status);
         }
         save_inspection(host, id, finished_at, Some(&action)).await?;
         if sign_out == Some(devices::Outcome::Pending) {
-            let result = devices::sign_out_all(
-                host,
-                id,
-                still_current(host, id, &a, &config, settings_version, false),
-            )
-            .await;
+            let result =
+                devices::sign_out_all(host, id, still_current(host, id, &a, &config, false)).await;
             save_device_outcome(host, id, &action, result).await?;
         }
         return Ok(Duration::ZERO);
@@ -1659,32 +1662,6 @@ mod tests {
             device_action(&config, &a, &Disabled),
             Some(devices::Outcome::Unsupported)
         );
-    }
-
-    #[test]
-    fn recheck_rejects_reenabled_replaced_or_moved_accounts() {
-        let config = settings(json!({"group_id":"g"}));
-        let a = json!({"account_id":"a","provider_id":"openai","enabled":true,
-            "group_ids":["g"],"authentication_kind":"oauth","credential_revision":2,
-            "upstream_account_id":"upstream","upstream_user_id":"user"});
-        let mut current = a.clone();
-        assert!(same_target(&current, &a, &config, true));
-        assert!(!same_target(&current, &a, &config, false));
-        current["enabled"] = json!(false);
-        assert!(same_target(&current, &a, &config, false));
-        for field in [
-            "account_id",
-            "upstream_account_id",
-            "credential_revision",
-            "upstream_user_id",
-            "group_ids",
-            "authentication_kind",
-            "provider_id",
-        ] {
-            let mut changed = current.clone();
-            changed[field] = json!("changed");
-            assert!(!same_target(&changed, &a, &config, false));
-        }
     }
 
     #[test]

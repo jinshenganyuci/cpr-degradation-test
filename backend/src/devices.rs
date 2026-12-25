@@ -1,5 +1,5 @@
 //! CPR 登录设备管理。设备列表和操作版本只在当前调用中使用。
-use crate::admin;
+use crate::{admin, review::SkipReason};
 use gateway_plugin_sdk::{
     call::middleware::http::Version,
     client::{HostClient, HttpBody, HttpRequest},
@@ -74,8 +74,8 @@ fn outcome(data: Result<Value, u16>) -> Outcome {
 pub async fn sign_out_all(
     host: &HostClient,
     id: &str,
-    still_current: impl Future<Output = bool>,
-) -> Outcome {
+    still_current: impl Future<Output = Result<(), SkipReason>>,
+) -> Result<Outcome, SkipReason> {
     let list = async {
         let response = host
             .dispatch_http(list_request(id))
@@ -87,19 +87,17 @@ pub async fn sign_out_all(
         sign_out_request(id, &data)
     };
     let Ok(Ok(request)) = tokio::time::timeout(Duration::from_secs(25), list).await else {
-        return Outcome::ListFailed;
+        return Ok(Outcome::ListFailed);
     };
-    if !still_current.await {
-        return Outcome::Skipped;
-    }
-    tokio::time::timeout(Duration::from_secs(35), async {
+    still_current.await?;
+    Ok(tokio::time::timeout(Duration::from_secs(35), async {
         match host.dispatch_http(request).await {
             Ok(response) => outcome(admin::data(response, 16 * 1024).await),
             Err(_) => Outcome::Unconfirmed,
         }
     })
     .await
-    .unwrap_or(Outcome::Unconfirmed)
+    .unwrap_or(Outcome::Unconfirmed))
 }
 
 #[cfg(test)]

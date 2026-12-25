@@ -14,6 +14,7 @@ export interface AudioResult {
 export interface DisableRecord {
   time: string; mode: 'candy' | 'audio'
   outcome: 'disabled' | 'skipped' | 'rejected' | 'unconfirmed'
+  skip_reason?: 'read_failed' | 'settings_changed' | 'inspection_off' | 'account_missing' | 'enabled_changed' | 'identity_changed' | 'revision_unverified' | 'outside_group'
   sign_out?: 'pending' | 'requested' | 'skipped' | 'unsupported' | 'list_failed' | 'reauthorize' | 'rejected' | 'unconfirmed'
 }
 export interface Account {

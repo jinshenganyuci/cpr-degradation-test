@@ -63,9 +63,23 @@ const signOutLabels: Record<NonNullable<DisableRecord['sign_out']>, string> = {
   unsupported: '不支持设备登出', list_failed: '设备查询失败，未登出',
   reauthorize: '凭据失效，请重新授权', rejected: '登出请求被拒绝', unconfirmed: '登出结果未确认',
 }
+const skipLabels: Record<NonNullable<DisableRecord['skip_reason']>, string> = {
+  read_failed: '复核信息读取失败', settings_changed: '巡检设置已更改',
+  inspection_off: '账号已退出巡检', account_missing: '未找到账号',
+  enabled_changed: '启用状态已变化', identity_changed: '账号身份已变化',
+  revision_unverified: '凭据已变，无法确认身份', outside_group: '账号已移出巡检分组',
+}
+function disableLabel(record: DisableRecord) {
+  if (record.outcome === 'skipped' && record.skip_reason) return '跳过停用 · ' + skipLabels[record.skip_reason]
+  return disableLabels[record.outcome]
+}
+function signOutLabel(record: DisableRecord) {
+  if (record.sign_out === 'skipped' && record.outcome === 'disabled' && record.skip_reason) return '跳过登出 · ' + skipLabels[record.skip_reason]
+  return record.sign_out ? signOutLabels[record.sign_out] : ''
+}
 function disableSummary(record: DisableRecord) {
-  const devices = record.sign_out ? ' · ' + signOutLabels[record.sign_out] : ''
-  return '上次处理 · ' + time(record.time) + ' · ' + inspectionModeLabel(record.mode) + ' · ' + disableLabels[record.outcome] + devices
+  const devices = record.sign_out ? ' · ' + signOutLabel(record) : ''
+  return '上次处理 · ' + time(record.time) + ' · ' + inspectionModeLabel(record.mode) + ' · ' + disableLabel(record) + devices
 }
 const keyOptions = computed(() => (snapshot.value?.keys || []).filter(k => k.enabled).map(k => ({ value:k.id,label:k.name })))
 const effortOptions = ['none','minimal','low','medium','high','xhigh','max'].map(value => ({value,label:value}))
@@ -455,8 +469,8 @@ onUpdated(() => {
                   <time v-if="last(a)?.time" :datetime="last(a)?.time">{{ time(last(a)?.time) }}</time><span v-else>尚无记录</span>
                 </span>
               </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
-                <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabels[a.state.last_disable.sign_out] }}</span>
-                <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabels[a.state.last_disable.outcome] }}</span></div></div>
+                <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabel(a.state.last_disable) }}</span>
+                <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabel(a.state.last_disable) }}</span></div></div>
               <div class="latest"><template v-if="testing(a)"><span class="verdict"><UiIcon name="loader" class="spin" />测试中</span></template><template v-else-if="last(a)"><div class="latest-top"><span class="verdict" :class="resultKind(last(a))"><UiIcon :name="resultIcon(last(a))" />{{ resultLabel(last(a)) }}</span><span class="model-meta meta mono" :title="last(a)?.model+' / '+last(a)?.effort">{{ last(a)?.model }} / {{ last(a)?.effort }}</span></div><div class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((last(a)?.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric" title="输入 Token"><UiIcon name="arrow-down" />{{ last(a)?.input_tokens ?? '—' }}</span><span class="metric" title="输出 Token"><UiIcon name="arrow-up" />{{ last(a)?.output_tokens ?? '—' }}</span></div></template><span v-else class="none">尚未测试</span></div>
               <div class="row-meta" :class="{untested:!last(a)}"><div class="rate"><b class="mono">{{ rate(a) }}</b><small v-if="graded(a).length" class="mono">{{ graded(a).filter(r=>r.ok).length }}/{{ graded(a).length }}</small></div><div class="marks" aria-label="最近 20 次测试"><button v-for="r in a.state.results" :key="answerId(a,r)" class="mark-hit" type="button" :aria-describedby="tip?.id === answerId(a,r) ? 'active-result-details' : undefined"
                 @mouseenter="showTip($event,a,r)" @mouseleave="hideTip"
@@ -598,8 +612,8 @@ onUpdated(() => {
                   </span>
                 </div>
                 <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
-                <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabels[a.state.last_disable.sign_out] }}</span>
-                <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabels[a.state.last_disable.outcome] }}</span></div>
+                <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabel(a.state.last_disable) }}</span>
+                <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabel(a.state.last_disable) }}</span></div>
               </div>
               <div class="latest">
                 <template v-if="testing(a)"><span class="verdict"><UiIcon name="loader" class="spin" />快检中</span></template>

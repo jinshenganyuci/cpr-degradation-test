@@ -6,6 +6,7 @@ mod devices;
 mod evaluation;
 mod pelican;
 mod relay;
+mod review;
 mod scheduling;
 mod state;
 mod window;
