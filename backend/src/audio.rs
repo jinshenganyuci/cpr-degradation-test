@@ -92,6 +92,18 @@ pub fn is_unsupported_fault(fault: &PluginFault) -> bool {
     if fault.send_state != SendState::Sent || fault.http_status != Some(400) {
         return false;
     }
+    // RPC v9 单独传输上游响应字节。只解析有界的 400 正文，不保存原文。
+    if let Some(response) = &fault.response {
+        if response.status != 400 {
+            return false;
+        }
+        if response.body.len() <= MAX_ERROR_BODY_BYTES
+            && let Ok(doc) = serde_json::from_slice::<Value>(&response.body)
+            && matches_error(doc.get("error").unwrap_or(&doc))
+        {
+            return true;
+        }
+    }
     let Some(details) = &fault.details else {
         return false;
     };
@@ -296,6 +308,31 @@ mod tests {
             .unwrap();
         let b64 = url.strip_prefix("data:audio/wav;base64,").unwrap();
         assert_eq!(b64.len(), 21_392);
+    }
+
+    #[test]
+    fn rpc_v9_audio_response_requires_a_matching_400_body() {
+        let mut f = PluginFault::new(ErrorCode::InvalidInput, "bad request");
+        f.http_status = Some(400);
+        f.send_state = SendState::Sent;
+        f.response = Some(Box::new(gateway_plugin_sdk::FaultResponse {
+            status: 400,
+            headers: vec![],
+            content_type: None,
+            body: br#"{"error":{"code":"invalid_value","param":"input","message":"Audio input is not supported by this model."}}"#.to_vec(),
+        }));
+        assert!(is_unsupported_fault(&f));
+        f.response.as_mut().unwrap().status = 503;
+        assert!(!is_unsupported_fault(&f));
+        f.response.as_mut().unwrap().status = 400;
+        f.response
+            .as_mut()
+            .unwrap()
+            .body
+            .resize(MAX_ERROR_BODY_BYTES + 1, b' ');
+        assert!(!is_unsupported_fault(&f));
+        f.response.as_mut().unwrap().body = vec![0xff];
+        assert!(!is_unsupported_fault(&f));
     }
 
     #[test]

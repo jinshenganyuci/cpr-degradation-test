@@ -14,7 +14,7 @@
 </p>
 
 > [!IMPORTANT]
-> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.10 修复了正常续期后误跳过自动停用的问题。** 按账号独立计时，每个北京时间自然小时最多开始一轮，轮间随机等待 30～60 分钟。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
+> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.11 适配 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。 按账号独立计时，每个北京时间自然小时最多开始一轮，轮间随机等待 30～60 分钟。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/candy-dark.png">
@@ -40,9 +40,9 @@
 
 | 项目 | 要求 |
 | :--- | :--- |
-| 插件 | `community.degradation-test` · **v1.1.10**，不自动继承其他发布者的实例或历史 |
-| 宿主 | Codex Proxy RS `>=3.69.0, <4.0.0`，见 [plugin.json](plugin.json) |
-| 构建环境 | 以下以 Linux 本机构建为例：Rust 1.99.1+、Node.js 24、pnpm 11、[cpr-plugin CLI](https://github.com/zyycn/codex-proxy-rs/tree/v3.66.0/backend/apps/plugin-cli) |
+| 插件 | `community.degradation-test` · **v1.1.11**，不自动继承其他发布者的实例或历史 |
+| 宿主 | Codex Proxy RS `>=3.70.0, <4.0.0` 且支持插件协议 v9，见 [plugin.json](plugin.json) |
+| 构建环境 | 以下以 Linux 本机构建为例：Rust 1.99.1+、Node.js 24、pnpm 11、[cpr-plugin CLI](https://github.com/zyycn/codex-proxy-rs/tree/v3.70.0/backend/apps/plugin-cli) |
 
 **1. 获取源码并构建前端。** 管理页依赖宿主提供的 `window.codexProxyPlugin`，不能作为独立网站使用。
 
@@ -53,14 +53,14 @@ pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend run build
 ```
 
-**2. 测试并构建后端。** [Cargo.toml](backend/Cargo.toml) 已锁定[上游 SDK 版本](https://github.com/zyycn/codex-proxy-rs/tree/6481662f93f88dc9afe699d9507b7df8c063b11c/backend/crates/gateway-plugin/sdk)，不需要另外复制 SDK 目录。
+**2. 测试并构建后端。** [Cargo.toml](backend/Cargo.toml) 已锁定[上游 SDK 版本](https://github.com/zyycn/codex-proxy-rs/tree/e110812fe1b6726459ce709ec11e7cb4f59c9643/backend/crates/gateway-plugin/sdk)，不需要另外复制 SDK 目录。
 
 ```sh
 cargo test --manifest-path backend/Cargo.toml --locked
 cargo build --manifest-path backend/Cargo.toml --release --locked
 ```
 
-**3. 打包并安装。** 以下命令在仓库根目录运行，示例为本机构建。交叉编译时请指定与宿主匹配的目标平台和对应的二进制文件。将 `dist/` 中生成的安装包导入宿主的插件管理页，然后启用插件。
+**3. 打包并安装。** 请使用与 SDK 匹配的 CPR 3.70.0 打包工具，旧版工具生成的包会声明错误的协议版本。 以下命令在仓库根目录运行，示例为本机构建。交叉编译时请指定与宿主匹配的目标平台和对应的二进制文件。将 `dist/` 中生成的安装包导入宿主的插件管理页，然后启用插件。
 
 ```sh
 cpr-plugin package \
@@ -82,7 +82,7 @@ cpr-plugin package \
 
 ## 自动巡检
 
-**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.10 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
+**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.11 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
 
 **首次配置** 在「设置 → 自动巡检」选一种检测方式、账号分组和客户端 Key，开启总开关并保存。三个页面共用这一套设置，每轮只执行选中的方式。切换页面不会改变巡检方式。
 
@@ -122,7 +122,7 @@ cpr-plugin package \
 仅适用于 OpenAI OAuth 账号。在「设置 → 自动巡检」中选择糖果题或音频快检，开启自动巡检和「降级时停用账号」，再打开「降级时登出全部设备」。点击「保存巡检设置」后选择「确认开启并保存」。关闭自动停用并保存会同时关闭自动登出。
 
 - 只处理本轮自动巡检确认降级、且 CPR 已成功停用的那个账号。手动测试、批量测试、手动停用和升级前的记录都不会触发登出。
-- 插件通过 CPR 的[登录设备接口](https://github.com/zyycn/codex-proxy-rs/blob/v3.69.0/docs/api.md#登录设备)查询该账号的设备版本，复核账号、停用状态、巡检范围和设置，再提交一次「登出全部设备」。插件不保存设备列表。若查询失败、复核未通过或提交结果不明确，插件不会自动重发，也不会自动启用账号。
+- 插件通过 CPR 的[登录设备接口](https://github.com/zyycn/codex-proxy-rs/blob/v3.70.0/docs/api.md#登录设备)查询该账号的设备版本，复核账号、停用状态、巡检范围和设置，再提交一次「登出全部设备」。插件不保存设备列表。若查询失败、复核未通过或提交结果不明确，插件不会自动重发，也不会自动启用账号。
 - 在糖果或音频快检列表展开账号可查看处理结果。「已提交全部设备登出请求」表示上游已受理，生效可能需要最多 30 分钟。当前设备也可能退出，CPR 凭据失效后需重新授权。若结果未确认，可在 CPR「账号管理 → 登录设备」核对。[OpenAI 的设备列表](https://help.openai.com/en/articles/20001257-managing-active-sessions-in-chatgpt)不包含 Codex CLI 会话。
 
 ## 可选网关
