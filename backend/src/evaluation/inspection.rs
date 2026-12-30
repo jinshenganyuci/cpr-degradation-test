@@ -1,11 +1,14 @@
 //! 发现账号与执行检测分开。某个模型长时间未返回时仍能发现新账号。
-use super::{Running, accounts, effective_inspection_window, in_scope, validate_settings};
+use super::{
+    RunKind, Running, accounts, acquire, effective_inspection_window, in_scope, run_inspection,
+    validate_settings,
+};
 use crate::{
     cadence::Cadence,
-    state::{account_key, audio_key, get, pelican_key, settings},
+    state::{account_key, audio_key, fault, get, pelican_key, settings},
 };
 use chrono::Utc;
-use gateway_plugin_sdk::{PluginFault, client::HostClient};
+use gateway_plugin_sdk::{ErrorCode, PluginFault, call::data::AccessQuery, client::HostClient};
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
@@ -17,6 +20,112 @@ const REGULAR_LIMIT: usize = 8;
 
 pub(super) type Timers = HashMap<String, (Cadence, i64)>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Trigger {
+    First,
+    Scheduled,
+    Manual,
+}
+
+impl Trigger {
+    pub fn manual(self) -> bool {
+        self == Self::Manual
+    }
+
+    pub async fn allowed_now(self, config: &Value) -> bool {
+        self.manual()
+            || effective_inspection_window(config)
+                .await
+                .is_open(Utc::now().timestamp_millis())
+    }
+}
+
+pub(super) fn kind(config: &Value) -> RunKind {
+    match config["inspection_mode"].as_str() {
+        Some("pelican") => RunKind::Pelican,
+        Some("audio") => RunKind::Audio,
+        _ => RunKind::Candy,
+    }
+}
+
+// 手动巡检只接受目标和页面读到的版本，不允许请求覆盖 Key、模型、停用或登出策略。
+pub(super) async fn inspect_now(
+    host: &HostClient,
+    running: Running,
+    body: &Value,
+) -> Result<Value, PluginFault> {
+    let id = super::text(body, "account_id")?;
+    let (version, value) = get(host, "settings").await?;
+    let config = settings(value);
+    if version.is_none() || config["client_key_id"].as_str().is_none_or(str::is_empty) {
+        return Err(fault("请先在设置中保存巡检方式和客户端 Key"));
+    }
+    validate_settings(&config)?;
+    let _guard = acquire(running, id, kind(&config))?;
+    let account = accounts(host)
+        .await?
+        .into_iter()
+        .find(|a| a["account_id"] == id && a["provider_id"] == "openai")
+        .ok_or_else(|| fault("账号不存在"))?;
+    if account["enabled"] != true {
+        return Err(fault("请先启用账号"));
+    }
+    let (revision, saved) = get(host, &account_key(id)).await?;
+    if body["expected_settings_version"].as_u64() != version
+        || body.get("expected_version") != Some(&serde_json::json!(revision))
+        || body["expected_updated_at_ms"].as_i64() != account["updated_at_ms"].as_i64()
+    {
+        return Err(PluginFault::new(
+            ErrorCode::Conflict,
+            "账号或巡检设置已更新，请刷新后重试",
+        ));
+    }
+    if body["confirmed"] != true {
+        return Err(fault("请确认本轮巡检和降级处理方式"));
+    }
+    let access = access(host, &config, vec![id.to_owned()]).await?;
+    if !access[0] {
+        return Err(fault(
+            "巡检 Key 暂时无法访问该账号，请检查 Key 的分组权限或稍后重试",
+        ));
+    }
+    run_inspection(
+        host,
+        Candidate {
+            account,
+            revision,
+            saved,
+        },
+        config,
+        Trigger::Manual,
+    )
+    .await
+}
+
+// CPR 在一次维护调用内复用同一 Key 的授权快照。权限不包含新账号时不占位、
+// 不发送模型请求，等当前工作结束后交回宿主，在新调用中再取一次权限。
+async fn access(
+    host: &HostClient,
+    config: &Value,
+    ids: Vec<String>,
+) -> Result<Vec<bool>, PluginFault> {
+    let key = super::text(config, "client_key_id")?;
+    let reply = host
+        .check_access(AccessQuery {
+            client_key_id: key.to_owned(),
+            account_ids: ids.clone(),
+            upstream_model: None,
+        })
+        .await?;
+    if reply.client_key_id != key
+        || reply.schema_version != 1
+        || !reply.accounts.iter().map(|a| &a.account_id).eq(ids.iter())
+    {
+        return Err(fault("巡检权限响应不匹配"));
+    }
+    Ok(reply.accounts.into_iter().map(|a| a.allowed).collect())
+}
+
 pub(super) struct Candidate {
     pub account: Value,
     pub revision: Option<u64>,
@@ -27,6 +136,7 @@ pub(super) struct Batch {
     pub config: Value,
     pub next: Instant,
     pub timers: Timers,
+    pub renew: bool,
     first: Vec<Candidate>,
     regular: Vec<Candidate>,
 }
@@ -50,6 +160,29 @@ impl Batch {
             .take(available)
     }
 
+    async fn admit_first(
+        &mut self,
+        host: &HostClient,
+        pending: &mut Vec<Candidate>,
+    ) -> Result<(), PluginFault> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let ids = pending
+            .iter()
+            .map(|job| job.account["account_id"].as_str().unwrap().to_owned())
+            .collect();
+        let allowed = access(host, &self.config, ids).await?;
+        for (job, permitted) in pending.drain(..).zip(allowed) {
+            if permitted {
+                self.first.push(job);
+            } else {
+                self.renew = true;
+            }
+        }
+        Ok(())
+    }
+
     fn defer(&mut self, at: i64, now: i64) {
         let wait = Duration::from_millis(at.saturating_sub(now).max(0) as u64);
         self.next = self.next.min(Instant::now() + wait.min(POLL));
@@ -65,6 +198,7 @@ pub(super) async fn scan(
         config: settings(get(&host, "settings").await?.1),
         next: Instant::now() + POLL,
         timers: HashMap::new(),
+        renew: false,
         first: vec![],
         regular: vec![],
     };
@@ -80,6 +214,7 @@ pub(super) async fn scan(
         return Ok(result);
     }
 
+    let mut pending = vec![];
     for account in accounts(&host).await? {
         if !in_scope(&account, &result.config) {
             continue;
@@ -88,9 +223,9 @@ pub(super) async fn scan(
         if running.lock().unwrap().contains_key(id) {
             continue;
         }
-        let cadence = Cadence::for_account(&account);
+        let cadence = Cadence::for_account(&account, &result.config);
         let now = Utc::now().timestamp_millis();
-        // 只缓存未到期的时间。套餐变化、到期或重启后必须重新读取持久化状态。
+        // 只缓存未到期的时间。套餐或间隔变化、到期或重启后必须重新读取持久化状态。
         if let Some(&(plan, at)) = timers.get(id)
             && plan == cadence
             && at > now
@@ -122,14 +257,18 @@ pub(super) async fn scan(
             saved,
         };
         if due.is_none() {
-            result.first.push(job);
-            if result.first.len() == CAPACITY {
-                break;
+            pending.push(job);
+            if pending.len() == CAPACITY {
+                result.admit_first(&host, &mut pending).await?;
+                if result.first.len() >= CAPACITY {
+                    break;
+                }
             }
         } else if result.regular.len() < REGULAR_LIMIT {
             result.regular.push(job);
         }
     }
+    result.admit_first(&host, &mut pending).await?;
     Ok(result)
 }
 
@@ -154,6 +293,7 @@ mod tests {
             config: json!({}),
             next: Instant::now(),
             timers: Timers::new(),
+            renew: false,
             first: jobs(14),
             regular: jobs(8),
         };

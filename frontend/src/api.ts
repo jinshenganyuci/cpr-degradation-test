@@ -1,7 +1,7 @@
 export interface Result {
   run_id: string; time: string; model: string; effort: string; status: string; ok: boolean
-  answer?: string; error?: string; skipped?: boolean; duration_ms?: number; input_tokens?: number
-  output_tokens?: number; reasoning_tokens?: number; inspection?: boolean
+  admission_error?: string; answer?: string; error?: string; skipped?: boolean; duration_ms?: number; input_tokens?: number
+  output_tokens?: number; reasoning_tokens?: number; inspection?: boolean; manual_inspection?: boolean
 }
 export type InspectionMode = 'candy' | 'pelican' | 'audio'
 export interface AudioResult {
@@ -9,7 +9,7 @@ export interface AudioResult {
   status: string; ok: boolean; audio_result: 'accepted' | 'unsupported' | 'inconclusive'
   message?: string; error?: string; duration_ms?: number
   input_tokens?: number; output_tokens?: number; reasoning_tokens?: number
-  inspection?: boolean; request_id?: string
+  inspection?: boolean; manual_inspection?: boolean; request_id?: string
 }
 export interface DisableRecord {
   time: string; mode: 'candy' | 'audio'
@@ -28,13 +28,13 @@ export interface Account {
 export interface PelicanResult {
   id: string; time: string; model: string; effort: string; variant: string; status: string
   error?: string; duration_ms?: number; input_tokens?: number; output_tokens?: number; reasoning_tokens?: number
-  inspection?: boolean
+  inspection?: boolean; manual_inspection?: boolean
 }
 export interface Settings {
   enabled: boolean; disable_on_degraded: boolean; sign_out_on_degraded: boolean; inspection_mode: InspectionMode; pelican_variant: string
   client_key_id: string; group_id: string; model: string; effort: string
   inspection_start: string; inspection_end: string
-  min_wait_minutes: number; max_wait_minutes: number; max_tests_per_account: number
+  plus_interval_minutes: number; min_wait_minutes: number; max_wait_minutes: number; max_tests_per_account: number
 }
 export interface Snapshot {
   accounts: Account[]; keys: { id: string; name: string; enabled: boolean }[]

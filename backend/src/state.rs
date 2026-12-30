@@ -108,6 +108,7 @@ pub fn settings(value: Value) -> Value {
         "model": "gpt-6.1-sol",
         "effort": "low",
         "max_tests_per_account": 3,
+        "plus_interval_minutes": cadence::DEFAULT_PLUS_MINUTES,
         "inspection_start": "07:00",
         "inspection_end": "01:00"
     });

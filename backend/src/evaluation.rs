@@ -23,6 +23,7 @@ const MAX_CONCURRENT_PELICANS: usize = 6;
 const RECONCILE_MAX_RESIDENT: Duration = Duration::from_secs(1200);
 const PELICAN_ACCEPT_MIN_BUDGET: Duration = Duration::from_secs(660);
 mod inspection;
+use inspection::Trigger;
 
 pub(crate) struct PelicanJob {
     account_id: String,
@@ -71,6 +72,7 @@ pub fn registration() -> ManagementRegistration {
         ("POST", "settings"),
         ("POST", "account"),
         ("POST", "scheduling"),
+        ("POST", "inspect-now"),
         ("POST", "import"),
     ]
     .into_iter()
@@ -258,6 +260,9 @@ fn validate_settings(v: &Value) -> Result<(), PluginFault> {
     if pelican::find_variant(variant).is_none() {
         return Err(fault("鹈鹕测试版本无效"));
     }
+    if cadence::plus_minutes(v).is_none() {
+        return Err(fault("Plus 巡检间隔必须是正整数分钟"));
+    }
     if !(1..=10).contains(&v["max_tests_per_account"].as_u64().unwrap_or(0))
         || !v["enabled"].is_boolean()
         || !v["disable_on_degraded"].is_boolean()
@@ -293,7 +298,7 @@ async fn route(
                 let (v, state) = get(host, &account_key(&id)).await?;
                 let (_, pl_state) = get(host, &pelican_key(&id)).await?;
                 let (_, audio_state) = get(host, &audio_key(&id)).await?;
-                let cadence = cadence::Cadence::for_account(&a);
+                let cadence = cadence::Cadence::for_account(&a, &settings);
                 if let Some(due) = cadence
                     .scheduled(&state)
                     .or_else(|| cadence.legacy_due(&id, &state, &pl_state, &audio_state))
@@ -358,6 +363,7 @@ async fn route(
             for field in [
                 "inspection_start",
                 "inspection_end",
+                "plus_interval_minutes",
                 "inspection_mode",
                 "pelican_variant",
                 "disable_on_degraded",
@@ -384,6 +390,7 @@ async fn route(
             let version = put(host, "settings", body["expected_version"].as_u64(), value).await?;
             Ok(json!({"version":version}))
         }
+        ("POST", "inspect-now") => inspection::inspect_now(host, running, &body).await,
         ("POST", "scheduling") => {
             let id = text(&body, "account_id")?;
             let _guard = acquire(running, id, RunKind::Scheduling)?;
@@ -447,7 +454,7 @@ async fn route(
                 {
                     continue;
                 }
-                let r = execute(host, id, &config, &rid, false).await;
+                let (r, _) = execute(host, id, &config, &rid, false).await;
                 save_result(host, id, r, None).await?;
             }
             Ok(json!({"completed":true}))
@@ -764,6 +771,36 @@ fn fresh_prompt_cache_key() -> String {
     )
 }
 
+// 只在 CPR 确认还没发往上游，且明确是短暂的排队或容量问题时补一次。
+// 不重放超时、响应中断、权限拒绝、额度不足或发送状态不明的请求。
+fn temporary_admission_failure(e: &PluginFault) -> bool {
+    let Some(details) = e.details.as_ref() else {
+        return false;
+    };
+    e.send_state == gateway_plugin_sdk::SendState::NotSent
+        && e.code == ErrorCode::Capacity
+        && e.http_status.is_none()
+        && e.response.is_none()
+        && !is_session_restriction_fault(e)
+        && details["retry_after_ms"].as_u64().unwrap_or(0) <= 5000
+        && matches!(
+            details["kind"].as_str(),
+            Some(
+                "account_capacity_unavailable"
+                    | "middleware_capacity_unavailable"
+                    | "concurrency_queue_full"
+                    | "concurrency_queue_timeout"
+                    | "key_concurrency_limited"
+                    | "no_available_provider"
+            )
+        )
+}
+
+struct ModelFailure {
+    message: &'static str,
+    retryable: bool,
+}
+
 async fn call_model(
     host: &HostClient,
     id: &str,
@@ -771,7 +808,7 @@ async fn call_model(
     model: &str,
     effort: &str,
     prompt: &str,
-) -> Result<ModelOutput, &'static str> {
+) -> Result<ModelOutput, ModelFailure> {
     let request = ModelExecuteRequest {
         client_key_id: Some(client_key_id.into()),
         model: model.into(),
@@ -815,13 +852,20 @@ async fn call_model(
         Ok::<ModelOutput, PluginFault>(out)
     };
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(600), execution).await;
+    let never_opened = open_stream.is_none();
     if let Some(stream_id) = open_stream {
         close_model_stream(host, stream_id).await;
     }
     match outcome {
         Ok(Ok(out)) => Ok(out),
-        Ok(Err(e)) => Err(safe_fault_error(&e)),
-        Err(_) => Err("测试超时"),
+        Ok(Err(e)) => Err(ModelFailure {
+            message: safe_fault_error(&e),
+            retryable: never_opened && temporary_admission_failure(&e),
+        }),
+        Err(_) => Err(ModelFailure {
+            message: "测试超时",
+            retryable: false,
+        }),
     }
 }
 
@@ -831,7 +875,8 @@ async fn execute(
     config: &Value,
     run_id: &str,
     inspection: bool,
-) -> Value {
+) -> (Value, bool) {
+    let mut retryable = false;
     let started = Instant::now();
     let mut result = json!({"run_id":run_id,"time":Utc::now().to_rfc3339(),"model":config["model"],"effort":config["effort"],"ok":false,"status":"failed","attempts":1,"inspection":inspection});
     match call_model(
@@ -862,12 +907,13 @@ async fn execute(
                 result["error"] = json!("模型未返回完整回答");
             }
         }
-        Err(msg) => {
-            result["error"] = json!(msg);
+        Err(failure) => {
+            result["error"] = json!(failure.message);
+            retryable = failure.retryable;
         }
     }
     result["duration_ms"] = json!(started.elapsed().as_millis() as u64);
-    result
+    (result, retryable)
 }
 
 async fn execute_pelican(
@@ -921,8 +967,8 @@ async fn execute_pelican(
                 result["error"] = json!("模型未返回完整回答");
             }
         }
-        Err(msg) => {
-            result["error"] = json!(msg);
+        Err(failure) => {
+            result["error"] = json!(failure.message);
         }
     }
     result["duration_ms"] = json!(started.elapsed().as_millis() as u64);
@@ -1157,7 +1203,19 @@ fn safe_fault_error(fault: &PluginFault) -> &'static str {
     if is_session_restriction_fault(fault) {
         return "网关会话绑定限制阻止了本次选号（原会话绑定账号不可用且禁止迁移）";
     }
-    safe_error(fault.code)
+    match fault.details.as_ref().and_then(|v| v["kind"].as_str()) {
+        Some("key_concurrency_limited") => "客户端 Key 并发已满",
+        Some(
+            "account_capacity_unavailable"
+            | "middleware_capacity_unavailable"
+            | "concurrency_queue_full"
+            | "concurrency_queue_timeout",
+        ) => "网关或账号暂时没有空闲并发名额",
+        Some("no_available_provider") => "网关暂时无法调度该账号",
+        Some("quota_exhausted" | "account_pool_quota_exhausted") => "网关报告账号或账号池额度耗尽",
+        Some("policy_denied") => "网关策略拒绝请求，请核对巡检 Key 的分组和模型权限",
+        _ => safe_error(fault.code),
+    }
 }
 
 fn safe_error(code: ErrorCode) -> &'static str {
@@ -1242,6 +1300,7 @@ pub async fn reconcile(
     let mut scans = tokio::task::JoinSet::new();
     let mut timers = inspection::Timers::new();
     let mut next_scan = started;
+    let mut renew = false;
 
     let can_accept_work = |started: tokio::time::Instant, host: &HostClient| -> bool {
         if started.elapsed() >= RECONCILE_MAX_RESIDENT {
@@ -1264,7 +1323,7 @@ pub async fn reconcile(
             return Ok(());
         }
 
-        let accepting = can_accept_work(started, &host);
+        let accepting = !renew && can_accept_work(started, &host);
 
         if accepting {
             while pelican_tasks.len() < MAX_CONCURRENT_PELICANS
@@ -1328,14 +1387,11 @@ pub async fn reconcile(
                 next_scan = tokio::time::Instant::now() + inspection::POLL;
                 let Ok(Ok(mut batch)) = scan else { continue };
                 if !can_accept_work(started, &host) { continue; }
+                renew = batch.renew;
                 next_scan = batch.next;
                 timers = std::mem::take(&mut batch.timers);
                 let config = std::mem::take(&mut batch.config);
-                let kind = match config["inspection_mode"].as_str() {
-                    Some("pelican") => RunKind::Pelican,
-                    Some("audio") => RunKind::Audio,
-                    _ => RunKind::Candy,
-                };
+                let kind = inspection::kind(&config);
                 for (initial, job) in batch.take_jobs(available, regular.len()) {
                     let id = job.account["account_id"].as_str().unwrap();
                     let Ok(guard) = acquire(running.clone(), id, kind) else { continue };
@@ -1344,7 +1400,8 @@ pub async fn reconcile(
                     let config = config.clone();
                     tasks.spawn(async move {
                         let _guard = guard;
-                        run_inspection(&task_host, job, config).await
+                        let trigger = if initial { Trigger::First } else { Trigger::Scheduled };
+                        run_inspection(&task_host, job, config, trigger).await
                     });
                 }
             }
@@ -1362,8 +1419,8 @@ fn needs_confirmation(current: &Value, next: &Value) -> bool {
     next["sign_out_on_degraded"] == true && current["sign_out_on_degraded"] != true
 }
 
-fn should_disable(config: &Value, verdict: Option<&str>) -> bool {
-    config["enabled"] == true
+fn should_disable(config: &Value, verdict: Option<&str>, trigger: Trigger) -> bool {
+    (trigger.manual() || config["enabled"] == true)
         && config["disable_on_degraded"] == true
         && matches!(config["inspection_mode"].as_str(), Some("candy" | "audio"))
         && verdict == Some("degraded")
@@ -1375,6 +1432,7 @@ async fn still_current(
     account: &Value,
     config: &Value,
     enabled: bool,
+    trigger: Trigger,
 ) -> Result<(), SkipReason> {
     let check = || async {
         let current = accounts(host).await.map_err(|_| SkipReason::ReadFailed)?;
@@ -1382,7 +1440,14 @@ async fn still_current(
             .iter()
             .find(|a| a["account_id"] == id)
             .ok_or(SkipReason::AccountMissing)?;
-        check_target(target, account, config, enabled)?;
+        // 手动巡检不限制自动分组，仍必须复核账号身份和实际启停状态。
+        let all_groups = json!({"group_id":""});
+        let scope = if trigger.manual() {
+            &all_groups
+        } else {
+            config
+        };
+        check_target(target, account, scope, enabled)?;
 
         let (_, stored) = get(host, "settings")
             .await
@@ -1394,7 +1459,7 @@ async fn still_current(
         let (revision, state) = get(host, &account_key(id))
             .await
             .map_err(|_| SkipReason::ReadFailed)?;
-        if revision.is_none() || state["inspection_enabled"] == false {
+        if revision.is_none() || (!trigger.manual() && state["inspection_enabled"] == false) {
             return Err(SkipReason::InspectionOff);
         }
         Ok(())
@@ -1483,35 +1548,32 @@ async fn run_inspection(
     host: &HostClient,
     job: inspection::Candidate,
     config: Value,
-) -> Result<(), PluginFault> {
+    trigger: Trigger,
+) -> Result<Value, PluginFault> {
     let inspection::Candidate {
         account: a,
         revision,
         mut saved,
     } = job;
     let id = a["account_id"].as_str().unwrap();
-    let cadence = cadence::Cadence::for_account(&a);
+    let cadence = cadence::Cadence::for_account(&a, &config);
     let mode = config["inspection_mode"].as_str().unwrap_or("candy");
     // 发请求前用当前账号的版本占位。并发冲突或写入失败时，本轮不发请求。
     // 重启或宿主取消任务也不能让同一账号马上再开一轮。
-    if settings(get(host, "settings").await?.1) != config
-        || !effective_inspection_window(&config)
-            .await
-            .is_open(Utc::now().timestamp_millis())
-    {
-        return Ok(());
+    if settings(get(host, "settings").await?.1) != config || !trigger.allowed_now(&config).await {
+        return Err(PluginFault::new(
+            ErrorCode::Conflict,
+            "巡检设置或时段已变化",
+        ));
     }
     cadence.schedule(&mut saved, id, Utc::now().timestamp_millis());
-    match put(host, &account_key(id), revision, saved).await {
-        Ok(_) => {}
-        Err(e) if e.code == ErrorCode::Conflict => return Ok(()),
-        Err(e) => return Err(e),
-    }
-    // 只使用本轮自动巡检已保存的判定，手动测试和旧记录不会触发停用。
+    put(host, &account_key(id), revision, saved).await?;
+    // 只处理本轮已保存的判定，普通测试和旧记录不触发停用。
+    let mut generated = false;
     let round_verdict = match mode {
         "audio" => {
             let run_id = format!("inspection.audio.{}", Utc::now().timestamp_millis());
-            let (summary, verdict) = execute_audio(
+            let (mut summary, verdict) = execute_audio(
                 host,
                 id,
                 config["client_key_id"].as_str().unwrap_or(""),
@@ -1519,6 +1581,7 @@ async fn run_inspection(
                 true,
             )
             .await;
+            summary["manual_inspection"] = json!(trigger.manual());
             save_audio_result(host, id, summary, verdict).await?;
             verdict
         }
@@ -1538,6 +1601,8 @@ async fn run_inspection(
             )
             .await;
             summary["inspection"] = json!(true);
+            summary["manual_inspection"] = json!(trigger.manual());
+            generated = summary["status"] == "completed";
             save_pelican_result(host, id, summary, html).await?;
             None
         }
@@ -1546,15 +1611,11 @@ async fn run_inspection(
             let mut verdict = None;
             for n in 0..max {
                 let (_, current) = get(host, "settings").await?;
-                if settings(current) != config
-                    || !effective_inspection_window(&config)
-                        .await
-                        .is_open(Utc::now().timestamp_millis())
-                {
+                if settings(current) != config || !trigger.allowed_now(&config).await {
                     // 设置或开放时段在重试期间变化，仍要从本轮结束时计时。
                     break;
                 }
-                let r = execute(
+                let (mut r, retryable) = execute(
                     host,
                     id,
                     &config,
@@ -1562,6 +1623,21 @@ async fn run_inspection(
                     true,
                 )
                 .await;
+                if trigger == Trigger::First && n == 0 && retryable {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    if still_current(host, id, &a, &config, true, trigger)
+                        .await
+                        .is_ok()
+                        && trigger.allowed_now(&config).await
+                    {
+                        let run_id = format!("inspection.{}.retry", Utc::now().timestamp_millis());
+                        let (mut retry, _) = execute(host, id, &config, &run_id, true).await;
+                        retry["attempts"] = json!(2);
+                        retry["admission_error"] = r["error"].take();
+                        r = retry;
+                    }
+                }
+                r["manual_inspection"] = json!(trigger.manual());
                 let pass = r["status"] == "completed" && r["ok"] == true;
                 let graded = r["status"] == "completed";
                 if pass {
@@ -1578,12 +1654,13 @@ async fn run_inspection(
         }
     };
     let finished_at = Utc::now().timestamp_millis();
-    if !should_disable(&config, round_verdict) {
+    let mut reply = json!({"verdict":round_verdict, "generated":generated, "mode":mode});
+    if !should_disable(&config, round_verdict, trigger) {
         save_inspection(host, id, cadence, finished_at, None).await?;
-        return Ok(());
+        return Ok(reply);
     }
     // 所有账号操作均在 CAS 重试循环以外，仅处理当前已落库的判定。
-    let review = still_current(host, id, &a, &config, true).await;
+    let review = still_current(host, id, &a, &config, true, trigger).await;
     let outcome = match review {
         Ok(()) => scheduling::set_enabled(host, id, false).await,
         Err(_) => scheduling::Outcome::Skipped,
@@ -1598,16 +1675,54 @@ async fn run_inspection(
     }
     save_inspection(host, id, cadence, finished_at, Some(&action)).await?;
     if sign_out == Some(devices::Outcome::Pending) {
-        let result =
-            devices::sign_out_all(host, id, still_current(host, id, &a, &config, false)).await;
+        let result = devices::sign_out_all(
+            host,
+            id,
+            still_current(host, id, &a, &config, false, trigger),
+        )
+        .await;
         save_device_outcome(host, id, &action, result).await?;
     }
-    Ok(())
+    reply["action"] = if sign_out == Some(devices::Outcome::Pending) && trigger.manual() {
+        get(host, &account_key(id)).await?.1["last_disable"].clone()
+    } else {
+        action
+    };
+    Ok(reply)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admission_retry_requires_explicit_unsent_capacity_and_no_longer_backoff() {
+        let mut e = PluginFault::new(ErrorCode::Capacity, "busy");
+        assert!(!temporary_admission_failure(&e));
+        e.details = Some(json!({"kind":"quota_exhausted"}));
+        assert!(!temporary_admission_failure(&e));
+        e.details = Some(json!({"kind":"key_concurrency_limited","retry_after_ms":6000}));
+        assert!(!temporary_admission_failure(&e));
+        e.details = Some(json!({"kind":"key_concurrency_limited","retry_after_ms":5000}));
+        assert!(temporary_admission_failure(&e));
+        for state in [
+            gateway_plugin_sdk::SendState::Sent,
+            gateway_plugin_sdk::SendState::Ambiguous,
+        ] {
+            e.send_state = state;
+            assert!(!temporary_admission_failure(&e));
+        }
+    }
+
+    #[test]
+    fn manual_round_only_bypasses_automatic_timing_and_participation() {
+        let mut config = settings(json!({"enabled":false}));
+        assert!(should_disable(&config, Some("degraded"), Trigger::Manual));
+        assert!(!should_disable(&config, None, Trigger::Manual));
+        assert!(!should_disable(&config, Some("normal"), Trigger::Manual));
+        config["disable_on_degraded"] = json!(false);
+        assert!(!should_disable(&config, Some("degraded"), Trigger::Manual));
+    }
+
     #[test]
     fn scheduling_requires_a_fresh_account_and_an_explicit_change() {
         for enabled in [false, true] {
@@ -1667,14 +1782,25 @@ mod tests {
         let mut config = settings(json!({"enabled": true}));
         for mode in ["candy", "audio", "pelican"] {
             config["inspection_mode"] = json!(mode);
-            assert_eq!(should_disable(&config, Some("degraded")), mode != "pelican");
-            assert!(!should_disable(&config, None));
-            assert!(!should_disable(&config, Some("normal")));
+            assert_eq!(
+                should_disable(&config, Some("degraded"), Trigger::Scheduled),
+                mode != "pelican"
+            );
+            assert!(!should_disable(&config, None, Trigger::Scheduled));
+            assert!(!should_disable(&config, Some("normal"), Trigger::Scheduled));
         }
         config["inspection_mode"] = json!("candy");
         config["disable_on_degraded"] = json!(false);
-        assert!(!should_disable(&config, Some("degraded")));
-        assert!(!should_disable(&settings(json!({})), Some("degraded")));
+        assert!(!should_disable(
+            &config,
+            Some("degraded"),
+            Trigger::Scheduled
+        ));
+        assert!(!should_disable(
+            &settings(json!({})),
+            Some("degraded"),
+            Trigger::Scheduled
+        ));
     }
 
     #[test]
@@ -1697,6 +1823,28 @@ mod tests {
             assert!(!has_standalone_21(s));
         }
     }
+    #[test]
+    fn plus_minutes_are_positive_whole_numbers_and_default_to_thirty() {
+        let mut config = settings(json!({"client_key_id":"key"}));
+        assert_eq!(config["plus_interval_minutes"], 30);
+        for invalid in [
+            json!(0),
+            json!(-5),
+            json!(1.5),
+            json!("5"),
+            Value::Null,
+            json!(4294967296u64),
+        ] {
+            config["plus_interval_minutes"] = invalid;
+            assert!(validate_settings(&config).is_err());
+        }
+        for minutes in [1, 15, 60, 1440] {
+            config["plus_interval_minutes"] = json!(minutes);
+            assert!(validate_settings(&config).is_ok());
+            assert_eq!(settings(config.clone())["plus_interval_minutes"], minutes);
+        }
+    }
+
     #[test]
     fn legacy_intervals_are_replaced_without_changing_retry_limits() {
         for max in [29, 30, 60, 90] {

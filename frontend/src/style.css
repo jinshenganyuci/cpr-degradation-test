@@ -266,7 +266,16 @@ details.problem[open] summary .chev, .row.open .toggle .chev { transform: rotate
 .row:last-child { border-bottom: 0; }
 .row-main { cursor: pointer; }
 .select-cell { align-self: stretch; display: flex; align-items: center; }
-.list-row > .btn { width: var(--action-width); height: 36px; padding: 0; }
+.row-actions { display:flex; align-items:center; gap:8px; width:var(--action-width); cursor:default; }
+.row-actions > .btn { padding:0; flex:1; min-width:0; height:34px; font-size:13px; gap:4px; }
+.row-actions > .btn.ghost { height:34px; padding:0; }
+.inspect-confirm strong { display:block; margin:10px 0; overflow-wrap:anywhere; }
+.inspect-confirm p.detail-warning { color:var(--danger-ink); }
+#candy-panel .latest .detail-warning { margin-top:4px; font-size:12px; line-height:1.45; }
+@media(max-width:1000px) {
+  .row-actions { flex-direction:column; gap:5px; }
+  .row-actions > .btn, .row-actions > .btn.ghost { width:100%; flex:none; height:31px; font-size:12px; }
+}
 .row-main:hover, .row.open .row-main { background: var(--sunken); }
 .credential { min-width: 0; }
 .toggle { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; font-weight: 600; cursor: pointer; text-align: left; }
@@ -478,7 +487,7 @@ dialog::backdrop { background: rgb(0 0 0 / 35%); }
   .list-row > .select-cell { grid-area: select; }
   .list-row > .credential { grid-area: credential; }
   .list-row > .latest { grid-area: latest; padding-left: var(--credential-indent); }
-  .list-row > .btn { grid-area: action; }
+  .list-row > .row-actions { grid-area: action; }
   .row-meta { grid-area: meta; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; padding-left: var(--credential-indent); }
   .row-meta.untested > :not(.switch):not(.inspection-cell) { display: none; }
   .row-meta > .switch { align-self: flex-end; margin-left: auto; }
@@ -612,3 +621,7 @@ html body { background:var(--bg); color:var(--ink); min-height:0; }
 .result-preview-head time, .result-preview-meta { font-size: 12px; color: var(--muted); }
 .result-preview-meta { margin-top: 8px; }
 .result-preview-text { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
+
+@media(min-width:1001px) {
+  #candy-panel, #audio-panel, #pelican-panel { --action-width:164px; }
+}
