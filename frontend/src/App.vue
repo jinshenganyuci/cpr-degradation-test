@@ -4,6 +4,8 @@ import { batchSummary, candyOutcome, newRunId, recordOutcome, type Outcome } fro
 import { orderForDisplay } from './accountOrder'
 import { accountIdentity } from './accountIdentity'
 import AccountName from './AccountName.vue'
+import SignOutTags from './SignOutTags.vue'
+import { activeSignOut } from './degradationTime'
 import ModelPicker from './ModelPicker.vue'
 import RelayHours from './RelayHours.vue'
 import { ZConfigProvider, ZMarkdown, ZPopover } from '@codex-proxy/ui'
@@ -135,6 +137,10 @@ async function fetchSnapshot(initial: boolean) {
   loading.value=true
   try {
     const next=await request<Snapshot>('snapshot')
+    if (next.server_time_ms != null) {
+      serverOffset = next.server_time_ms - Date.now()
+      tick()
+    }
     const previous = snapshot.value
     if (initial || !previous || JSON.stringify(draft, Object.keys(draft).sort()) === JSON.stringify(previous.settings, Object.keys(draft).sort())) {
       Object.assign(draft, next.settings)
@@ -211,7 +217,7 @@ async function setScheduling(a: Account, event: Event) {
   switching.add(a.account_id)
   error.value = notice.value = ''
   try {
-    await request('scheduling', {
+    const result = await request<{timer_update_failed?: boolean}>('scheduling', {
       account_id: a.account_id, expected_updated_at_ms: a.updated_at_ms, enabled,
     })
     const next = await refresh(false, true)
@@ -220,7 +226,11 @@ async function setScheduling(a: Account, event: Event) {
       error.value = '启停结果未确认，请刷新核对账号状态'
       return
     }
-    notice.value = enabled ? '账号已启用' : '账号已停用'
+    if (result.timer_update_failed) {
+      error.value = '账号启停已生效，但未能保存旧计时的结束时间'
+    } else {
+      notice.value = enabled ? '账号已启用' : '账号已停用'
+    }
   } catch (e) {
     error.value = (e as Error).message
     await refresh(false, true)
@@ -229,9 +239,25 @@ async function setScheduling(a: Account, event: Event) {
   }
 }
 async function inspect(a:Account){error.value = notice.value = '';try{await request('account',{account_id:a.account_id,expected_version:a.version,enabled:a.state.inspection_enabled===false});await refresh()}catch(e){error.value=(e as Error).message}}
-let timer:ReturnType<typeof setInterval>
-onMounted(()=>{void refresh(true);timer=setInterval(()=>{if(!document.hidden)void refresh()},5000)})
-onUnmounted(()=>clearInterval(timer))
+// 所有计时标签共享一个时钟，跟随宿主校时，不增加快照请求频率。
+const clock = reactive({ now: Date.now() })
+let serverOffset = 0
+function tick() {
+  if (!document.hidden) clock.now = Date.now() + serverOffset
+}
+let timer: ReturnType<typeof setInterval>
+let ticker: ReturnType<typeof setInterval>
+onMounted(() => {
+  void refresh(true)
+  timer = setInterval(() => { if (!document.hidden) void refresh() }, 5000)
+  ticker = setInterval(tick, 1000)
+  document.addEventListener('visibilitychange', tick)
+})
+onUnmounted(() => {
+  clearInterval(timer)
+  clearInterval(ticker)
+  document.removeEventListener('visibilitychange', tick)
+})
 
 // Account list and history display state.
 const enabledOnly = ref(false)
@@ -241,6 +267,7 @@ const visibleAccounts = computed(() => accounts.value.filter(a => (!enabledOnly.
 const displayAccounts = computed(() => orderForDisplay(visibleAccounts.value).map(account => ({
   account,
   identity: accountIdentity(account, masked.value),
+  signOut: activeSignOut(account),
 })))
 const selectableAccounts = computed(() => visibleAccounts.value.filter(a => a.enabled))
 const allSelected = computed(() => selectableAccounts.value.length > 0 && selectableAccounts.value.every(a => selected.value.includes(a.account_id)))
@@ -527,7 +554,7 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="allSelected" :indeterminate="someSelected" :disabled="batch || !selectableAccounts.length" @change="selectAll(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>正确率</div><div>最近 20 次</div><div>启用</div><div title="所有检测方式共用该账号的巡检开关">参与巡检</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="{ account: a, identity } in displayAccounts" :key="a.account_id" class="row" :class="{open:expanded.includes(a.account_id)}">
+          <article v-for="{ account: a, identity, signOut } in displayAccounts" :key="a.account_id" class="row" :class="{open:expanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="expanded=toggle(expanded,a.account_id)">
               <label class="select-cell" @click.stop><input type="checkbox" :checked="selected.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || batch" @change="selected=toggle(selected,a.account_id)" /></label>
               <div class="credential"><div class="account-identity"><AccountName :identity="identity" :aria-expanded="expanded.includes(a.account_id)" :aria-controls="'history-'+a.account_id" @click.stop="expanded=toggle(expanded,a.account_id)" />
@@ -535,7 +562,8 @@ onUpdated(() => {
                   <time v-if="last(a)?.time" :datetime="last(a)?.time">{{ time(last(a)?.time) }}</time><span v-else>尚无记录</span>
                 </span>
               </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
-                <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabel(a.state.last_disable) }}</span>
+                <SignOutTags v-if="signOut" :record="signOut" :clock="clock"
+                  :label="signOutLabel(signOut)" :summary="disableSummary(signOut)" />
                 <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabel(a.state.last_disable) }}</span></div></div>
               <div class="latest"><template v-if="testing(a)"><span class="verdict"><UiIcon name="loader" class="spin" />测试中</span></template><template v-else-if="last(a)"><div class="latest-top"><span class="verdict" :class="resultKind(last(a))"><UiIcon :name="resultIcon(last(a))" />{{ resultLabel(last(a)) }}</span><span class="model-meta meta mono" :title="last(a)?.model+' / '+last(a)?.effort">{{ last(a)?.model }} / {{ last(a)?.effort }}</span></div><div class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((last(a)?.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric" title="输入 Token"><UiIcon name="arrow-down" />{{ last(a)?.input_tokens ?? '—' }}</span><span class="metric" title="输出 Token"><UiIcon name="arrow-up" />{{ last(a)?.output_tokens ?? '—' }}</span></div><div v-if="last(a)?.error" class="detail-warning">{{ last(a)?.error }}</div></template><span v-else class="none">尚未测试</span></div>
               <div class="row-meta" :class="{untested:!last(a)}"><div class="rate"><b class="mono">{{ rate(a) }}</b><small v-if="graded(a).length" class="mono">{{ graded(a).filter(r=>r.ok).length }}/{{ graded(a).length }}</small></div><div class="marks" aria-label="最近 20 次测试"><button v-for="r in a.state.results" :key="answerId(a,r)" class="mark-hit" type="button" :aria-describedby="tip?.id === answerId(a,r) ? 'active-result-details' : undefined"
@@ -584,7 +612,7 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="plAllSelected" :indeterminate="plSomeSelected" :disabled="plBatch || !selectableAccounts.length" @change="selectAllPelican(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>画面预览</div><div>启用</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="{ account: a, identity } in displayAccounts" :key="a.account_id" class="row" :class="{open:plExpanded.includes(a.account_id)}">
+          <article v-for="{ account: a, identity, signOut } in displayAccounts" :key="a.account_id" class="row" :class="{open:plExpanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="plExpanded=toggle(plExpanded,a.account_id)">
               <label class="select-cell" @click.stop><input type="checkbox" :checked="plSelected.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || plBatch" @change="plSelected=toggle(plSelected,a.account_id)" /></label>
               <div class="credential">
@@ -594,7 +622,10 @@ onUpdated(() => {
                     <time v-if="lastPelican(a)?.time" :datetime="lastPelican(a)?.time">{{ time(lastPelican(a)?.time) }}</time><span v-else>尚无记录</span>
                   </span>
                 </div>
-                <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span></div>
+                <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span>
+                <SignOutTags v-if="signOut" :record="signOut" :clock="clock"
+                  :label="signOutLabel(signOut)" :summary="disableSummary(signOut)" />
+                </div>
               </div>
               <div class="latest">
                 <template v-if="testing(a)"><span class="verdict"><UiIcon name="loader" class="spin" />测试中</span></template>
@@ -683,7 +714,7 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="auAllSelected" :indeterminate="auSomeSelected" :disabled="auBatch || !selectableAccounts.length" @change="selectAllAudio(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>最近 20 次</div><div>启用</div><div title="所有检测方式共用该账号的巡检开关">参与巡检</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="{ account: a, identity } in displayAccounts" :key="a.account_id" class="row" :class="{open:auExpanded.includes(a.account_id)}">
+          <article v-for="{ account: a, identity, signOut } in displayAccounts" :key="a.account_id" class="row" :class="{open:auExpanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="auExpanded=toggle(auExpanded,a.account_id)">
               <label class="select-cell" @click.stop><input type="checkbox" :checked="auSelected.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || auBatch" @change="auSelected=toggle(auSelected,a.account_id)" /></label>
               <div class="credential">
@@ -694,7 +725,8 @@ onUpdated(() => {
                   </span>
                 </div>
                 <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
-                <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabel(a.state.last_disable) }}</span>
+                <SignOutTags v-if="signOut" :record="signOut" :clock="clock"
+                  :label="signOutLabel(signOut)" :summary="disableSummary(signOut)" />
                 <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabel(a.state.last_disable) }}</span></div>
               </div>
               <div class="latest">

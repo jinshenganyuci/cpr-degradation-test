@@ -12,6 +12,8 @@ export interface AudioResult {
   inspection?: boolean; manual_inspection?: boolean; request_id?: string
 }
 export interface DisableRecord {
+  sign_out_requested_at?: string
+  ended_at?: string
   time: string; mode: 'candy' | 'audio'
   outcome: 'disabled' | 'skipped' | 'rejected' | 'unconfirmed'
   skip_reason?: 'read_failed' | 'settings_changed' | 'inspection_off' | 'account_missing' | 'enabled_changed' | 'identity_changed' | 'revision_unverified' | 'outside_group'
@@ -37,6 +39,7 @@ export interface Settings {
   plus_interval_minutes: number; min_wait_minutes: number; max_wait_minutes: number; max_tests_per_account: number
 }
 export interface Snapshot {
+  server_time_ms?: number
   accounts: Account[]; keys: { id: string; name: string; enabled: boolean }[]
   settings: Settings; settings_version: number | null; prompt: string
   pelican_variants: { id: string; label: string; prompt: string }[]

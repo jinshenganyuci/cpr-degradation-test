@@ -332,6 +332,7 @@ async fn route(
             Ok(json!({
                 "accounts": list,
                 "keys": keys(host).await?,
+                "server_time_ms": Utc::now().timestamp_millis(),
                 "settings": settings,
                 "settings_version": version,
                 "prompt": PROMPT,
@@ -402,7 +403,9 @@ async fn route(
             let enabled = requested_change(&body, &account)?;
             match scheduling::set_enabled(host, id, enabled).await {
                 scheduling::Outcome::Enabled | scheduling::Outcome::Disabled => {
-                    Ok(json!({"enabled": enabled}))
+                    // 启停已提交。计时记录保存失败也不能重发启停操作。
+                    let closed = close_disable_timer(host, id).await.is_ok();
+                    Ok(json!({"enabled": enabled, "timer_update_failed": !closed}))
                 }
                 scheduling::Outcome::Rejected => Err(fault("CPR 拒绝了账号启停请求")),
                 _ => Err(fault("启停结果未确认，请刷新核对账号状态")),
@@ -599,7 +602,7 @@ async fn route(
     }
 }
 
-// 手动操作只更新宿主的 enabled，不修改插件的参与开关、巡检时间或历史。
+// 手动启停只结束旧计时，不修改参与开关、巡检计划或测试记录。
 fn requested_change(body: &Value, account: &Value) -> Result<bool, PluginFault> {
     let enabled = body["enabled"]
         .as_bool()
@@ -1517,24 +1520,66 @@ async fn save_inspection(
     ))
 }
 
+// 为手动启停前的记录标明结束时间，防止以后单独停用又显示上次的计时。
+async fn close_disable_timer(host: &HostClient, id: &str) -> Result<(), PluginFault> {
+    let key = account_key(id);
+    let ended_at = Utc::now().to_rfc3339();
+    let mut original = None;
+    for _ in 0..5 {
+        let (v, mut saved) = get(host, &key).await?;
+        let record = &saved["last_disable"];
+        if record["outcome"] != "disabled"
+            || record["sign_out"] != "requested"
+            || !record["ended_at"].is_null()
+            || original.get_or_insert_with(|| record.clone()) != record
+        {
+            return Ok(());
+        }
+        saved["last_disable"]["ended_at"] = json!(ended_at);
+        match put(host, &key, v, saved).await {
+            Ok(_) => return Ok(()),
+            Err(e) if e.code == ErrorCode::Conflict => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(PluginFault::new(ErrorCode::Conflict, "计时记录保存冲突"))
+}
+
+fn device_record(
+    action: &Value,
+    outcome: Result<devices::Outcome, SkipReason>,
+    now: chrono::DateTime<Utc>,
+) -> Value {
+    let mut record = action.clone();
+    match outcome {
+        Ok(status) => {
+            record["sign_out"] = json!(status);
+            if status == devices::Outcome::Requested && action["outcome"] == "disabled" {
+                record["sign_out_requested_at"] = json!(now.to_rfc3339());
+            }
+        }
+        Err(reason) => {
+            record["sign_out"] = json!(devices::Outcome::Skipped);
+            record["skip_reason"] = json!(reason);
+        }
+    }
+    record
+}
+
 async fn save_device_outcome(
     host: &HostClient,
     id: &str,
     action: &Value,
     outcome: Result<devices::Outcome, SkipReason>,
 ) -> Result<(), PluginFault> {
+    // 以宿主确认受理的时刻为准，重试合并记录不应重置计时。
+    let record = device_record(action, outcome, Utc::now());
     for _ in 0..5 {
         let (v, mut saved) = get(host, &account_key(id)).await?;
         if saved["last_disable"] != *action {
             return Ok(());
         }
-        match outcome {
-            Ok(status) => saved["last_disable"]["sign_out"] = json!(status),
-            Err(reason) => {
-                saved["last_disable"]["sign_out"] = json!(devices::Outcome::Skipped);
-                saved["last_disable"]["skip_reason"] = json!(reason);
-            }
-        }
+        saved["last_disable"] = record.clone();
         match put(host, &account_key(id), v, saved).await {
             Ok(_) => return Ok(()),
             Err(e) if e.code == ErrorCode::Conflict => continue,
@@ -1694,6 +1739,44 @@ async fn run_inspection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_timer_requires_a_confirmed_disable_and_sign_out_acknowledgement() {
+        use devices::Outcome::*;
+        let time = "2026-12-30T09:15:00+00:00";
+        let now = "2026-12-30T09:15:13+00:00"
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap();
+        for mode in ["candy", "audio"] {
+            let action = json!({"time":time,"outcome":"disabled","mode":mode,"sign_out":"pending"});
+            let saved = device_record(&action, Ok(Requested), now);
+            assert_eq!(saved["sign_out_requested_at"], now.to_rfc3339());
+            assert_eq!(saved["time"], time);
+            assert_eq!(saved["sign_out"], "requested");
+            for outcome in [
+                Ok(Pending),
+                Ok(Skipped),
+                Ok(Unsupported),
+                Ok(ListFailed),
+                Ok(Reauthorize),
+                Ok(Rejected),
+                Ok(Unconfirmed),
+                Err(SkipReason::IdentityChanged),
+            ] {
+                assert!(
+                    device_record(&action, outcome, now)
+                        .get("sign_out_requested_at")
+                        .is_none()
+                );
+            }
+            let failed = json!({"time":time,"outcome":"unconfirmed","mode":mode});
+            assert!(
+                device_record(&failed, Ok(Requested), now)
+                    .get("sign_out_requested_at")
+                    .is_none()
+            );
+        }
+    }
+
     #[test]
     fn admission_retry_requires_explicit_unsent_capacity_and_no_longer_backoff() {
         let mut e = PluginFault::new(ErrorCode::Capacity, "busy");

@@ -625,3 +625,25 @@ html body { background:var(--bg); color:var(--ink); min-height:0; }
 @media(min-width:1001px) {
   #candy-panel, #audio-panel, #pelican-panel { --action-width:164px; }
 }
+
+/* 保持登出状态与时长相邻，窄屏可在两个完整标签之间换行。 */
+.sign-out-tags { display: inline-flex; flex-wrap: wrap; align-items: center; max-width: 100%; gap: 5px; }
+.sign-out-status { white-space: normal; overflow-wrap: anywhere; }
+.tag.degradation-time {
+  --tag-ink: var(--warning-ink);
+  --tag-soft: rgb(245 158 11 / 13%);
+  --tag-line: rgb(217 145 20 / 26%);
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+.degradation-time:focus-visible { outline: 2px solid var(--warning-ink); outline-offset: 2px; }
+.result-preview.duration-tip {
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.duration-tip strong { color: var(--ink); }

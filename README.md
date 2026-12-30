@@ -14,7 +14,7 @@
 </p>
 
 > [!IMPORTANT]
-> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.14 新增「立即巡检」、Plus 间隔设置和新账号首检权限检查，沿用 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
+> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.15 在全部设备登出请求旁显示降智时长，沿用 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/candy-dark.png">
@@ -40,7 +40,7 @@
 
 | 项目 | 要求 |
 | :--- | :--- |
-| 插件 | `community.degradation-test` · **v1.1.14**，不自动继承其他发布者的实例或历史 |
+| 插件 | `community.degradation-test` · **v1.1.15**，不自动继承其他发布者的实例或历史 |
 | 宿主 | Codex Proxy RS `>=3.70.0, <4.0.0` 且支持插件协议 v9，见 [plugin.json](plugin.json) |
 | 构建环境 | 以下以 Linux 本机构建为例：Rust 1.99.1+、Node.js 24、pnpm 11、[cpr-plugin CLI](https://github.com/zyycn/codex-proxy-rs/tree/v3.70.0/backend/apps/plugin-cli) |
 
@@ -82,7 +82,7 @@ cpr-plugin package \
 
 ## 自动巡检
 
-**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.14 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
+**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.15 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
 
 **首次配置** 在「设置 → 自动巡检」选一种检测方式、账号分组和客户端 Key，开启总开关并保存。三个页面共用这一套设置，每轮只执行选中的方式。切换页面不会改变巡检方式。
 
@@ -136,6 +136,15 @@ cpr-plugin package \
 - 只处理本轮自动巡检或「立即巡检」确认降级、且 CPR 已成功停用的那个账号。手动测试、批量测试、手动停用和升级前的记录都不会触发登出。
 - 插件通过 CPR 的[登录设备接口](https://github.com/zyycn/codex-proxy-rs/blob/v3.70.0/docs/api.md#登录设备)查询该账号的设备版本，复核账号、停用状态、巡检范围和设置，再提交一次「登出全部设备」。插件不保存设备列表。若查询失败、复核未通过或提交结果不明确，插件不会自动重发，也不会自动启用账号。
 - 在糖果或音频快检列表展开账号可查看处理结果。「已提交全部设备登出请求」表示上游已受理，生效可能需要最多 30 分钟。当前设备也可能退出，CPR 凭据失效后需重新授权。若结果未确认，可在 CPR「账号管理 → 登录设备」核对。[OpenAI 的设备列表](https://help.openai.com/en/articles/20001257-managing-active-sessions-in-chatgpt)不包含 Codex CLI 会话。
+
+### 降智计时
+
+当自动巡检或「立即巡检」确认降级、成功停用账号并收到全部设备登出请求已受理的确认后，糖果题、音频快检和鹈鹕页都会在「已提交全部设备登出请求」旁显示时长。鹈鹕仍只归档结果，不会触发停用或登出。
+
+- 从请求受理时刻开始计时。旧记录如果只有停用时间，就沿用那个时间，并在提示中注明。升级无需补测，也不会重新提交登出请求。
+- 标签自动更新，例如 `已降智 <1m`、`已降智 35m`、`已降智 5h 12m`、`已降智 24h`、`已降智 36h`。悬停或用键盘聚焦可查看北京时间的起点与精确到秒的时长。
+- 只有仍停用且已成功提交登出请求的账号才显示计时。重新启用后标签隐藏。通过插件启用后再手动停用，旧计时不会恢复。
+- 时长仅供判断已过去多久。满 24 或 36 小时不会触发复测或自动启用，也不能据此判断模型是否已恢复。
 
 ## 可选网关
 
