@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, onUpdated, reactive, ref, shallowRef, watch } from 'vue'
 import { batchSummary, candyOutcome, newRunId, recordOutcome, type Outcome } from './runFeedback'
 import { orderForDisplay } from './accountOrder'
+import { accountIdentity } from './accountIdentity'
+import AccountName from './AccountName.vue'
 import ModelPicker from './ModelPicker.vue'
 import RelayHours from './RelayHours.vue'
 import { ZConfigProvider, ZMarkdown, ZPopover } from '@codex-proxy/ui'
@@ -83,7 +85,14 @@ function disableSummary(record: DisableRecord) {
 }
 const keyOptions = computed(() => (snapshot.value?.keys || []).filter(k => k.enabled).map(k => ({ value:k.id,label:k.name })))
 const effortOptions = ['none','minimal','low','medium','high','xhigh','max'].map(value => ({value,label:value}))
-const accounts = computed(() => (snapshot.value?.accounts || []).filter(a => (!draft.group_id || a.group_ids.includes(draft.group_id)) && `${a.name} ${a.email || ''}`.toLowerCase().includes(search.value.toLowerCase())))
+const accounts = computed(() => {
+  const query = search.value.trim().toLowerCase()
+  return (snapshot.value?.accounts || []).filter(a => {
+    if (draft.group_id && !a.group_ids.includes(draft.group_id)) return false
+    const text = [a.name, a.email].join(' ').trim() || a.account_id
+    return text.toLowerCase().includes(query)
+  })
+})
 const groupOptions = computed(() => [{value:'',label:'全部 OpenAI 分组'}, ...[...new Set(snapshot.value?.accounts.flatMap(a=>a.group_ids) || [])].map(id=>({value:id,label:id===snapshot.value?.settings.group_id?'OpenAI':id}))])
 const switching = reactive(new Set<string>())
 const changing = (a:Account) => switching.has(a.account_id) || a.scheduling
@@ -217,7 +226,10 @@ const enabledOnly = ref(false)
 const masked = ref(false)
 const answerExpanded = ref<string[]>([])
 const visibleAccounts = computed(() => accounts.value.filter(a => (!enabledOnly.value || a.enabled)))
-const displayAccounts = computed(() => orderForDisplay(visibleAccounts.value))
+const displayAccounts = computed(() => orderForDisplay(visibleAccounts.value).map(account => ({
+  account,
+  identity: accountIdentity(account, masked.value),
+})))
 const selectableAccounts = computed(() => visibleAccounts.value.filter(a => a.enabled))
 const allSelected = computed(() => selectableAccounts.value.length > 0 && selectableAccounts.value.every(a => selected.value.includes(a.account_id)))
 const someSelected = computed(() => !allSelected.value && selectableAccounts.value.some(a => selected.value.includes(a.account_id)))
@@ -461,10 +473,10 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="allSelected" :indeterminate="someSelected" :disabled="batch || !selectableAccounts.length" @change="selectAll(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>正确率</div><div>最近 20 次</div><div>启用</div><div title="所有检测方式共用该账号的巡检开关">参与巡检</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="a in displayAccounts" :key="a.account_id" class="row" :class="{open:expanded.includes(a.account_id)}">
+          <article v-for="{ account: a, identity } in displayAccounts" :key="a.account_id" class="row" :class="{open:expanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="expanded=toggle(expanded,a.account_id)">
-              <label class="select-cell" @click.stop><input type="checkbox" :checked="selected.includes(a.account_id)" :aria-label="'选择 '+a.name" :disabled="!a.enabled || batch" @change="selected=toggle(selected,a.account_id)" /></label>
-              <div class="credential"><div class="account-identity"><button class="toggle" type="button" :aria-expanded="expanded.includes(a.account_id)" :aria-controls="'history-'+a.account_id" @click.stop="expanded=toggle(expanded,a.account_id)"><UiIcon name="chevron-right" class="chev" /><span class="name" :title="masked ? '账户已脱敏' : a.name">{{ a.name }}</span></button>
+              <label class="select-cell" @click.stop><input type="checkbox" :checked="selected.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || batch" @change="selected=toggle(selected,a.account_id)" /></label>
+              <div class="credential"><div class="account-identity"><AccountName :identity="identity" :aria-expanded="expanded.includes(a.account_id)" :aria-controls="'history-'+a.account_id" @click.stop="expanded=toggle(expanded,a.account_id)" />
                 <span class="account-test-time"><UiIcon name="clock" />最近检测
                   <time v-if="last(a)?.time" :datetime="last(a)?.time">{{ time(last(a)?.time) }}</time><span v-else>尚无记录</span>
                 </span>
@@ -474,7 +486,7 @@ onUpdated(() => {
               <div class="latest"><template v-if="testing(a)"><span class="verdict"><UiIcon name="loader" class="spin" />测试中</span></template><template v-else-if="last(a)"><div class="latest-top"><span class="verdict" :class="resultKind(last(a))"><UiIcon :name="resultIcon(last(a))" />{{ resultLabel(last(a)) }}</span><span class="model-meta meta mono" :title="last(a)?.model+' / '+last(a)?.effort">{{ last(a)?.model }} / {{ last(a)?.effort }}</span></div><div class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((last(a)?.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric" title="输入 Token"><UiIcon name="arrow-down" />{{ last(a)?.input_tokens ?? '—' }}</span><span class="metric" title="输出 Token"><UiIcon name="arrow-up" />{{ last(a)?.output_tokens ?? '—' }}</span></div></template><span v-else class="none">尚未测试</span></div>
               <div class="row-meta" :class="{untested:!last(a)}"><div class="rate"><b class="mono">{{ rate(a) }}</b><small v-if="graded(a).length" class="mono">{{ graded(a).filter(r=>r.ok).length }}/{{ graded(a).length }}</small></div><div class="marks" aria-label="最近 20 次测试"><button v-for="r in a.state.results" :key="answerId(a,r)" class="mark-hit" type="button" :aria-describedby="tip?.id === answerId(a,r) ? 'active-result-details' : undefined"
                 @mouseenter="showTip($event,a,r)" @mouseleave="hideTip"
-                @focus="showTip($event,a,r)" @blur="hideTip" :aria-label="time(r.time)+' '+r.model+' '+resultLabel(r)" @click.stop="expanded.includes(a.account_id) || (expanded=toggle(expanded,a.account_id))"><UiIcon :name="resultIcon(r)" class="mark" :class="[resultKind(r),{dim:!scopedResult(r)}]" /></button></div><label class="switch" :title="a.enabled ? '停用此账号，停止分配请求' : '启用此账号，恢复分配请求'" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="a.name+' 账号启用'" :disabled="busyAccount(a)" @change="setScheduling(a, $event)" /></label><div class="inspection-cell" @click.stop><label class="switch" title="所有检测方式共用该账号的巡检开关"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="a.name+' 自动巡检'" @change="inspect(a)" /></label></div></div>
+                @focus="showTip($event,a,r)" @blur="hideTip" :aria-label="time(r.time)+' '+r.model+' '+resultLabel(r)" @click.stop="expanded.includes(a.account_id) || (expanded=toggle(expanded,a.account_id))"><UiIcon :name="resultIcon(r)" class="mark" :class="[resultKind(r),{dim:!scopedResult(r)}]" /></button></div><label class="switch" :title="a.enabled ? '停用此账号，停止分配请求' : '启用此账号，恢复分配请求'" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="identity.label+' 账号启用'" :disabled="busyAccount(a)" @change="setScheduling(a, $event)" /></label><div class="inspection-cell" @click.stop><label class="switch" title="所有检测方式共用该账号的巡检开关"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="identity.label+' 自动巡检'" @change="inspect(a)" /></label></div></div>
               <button class="btn" type="button" :disabled="busyAccount(a) || !a.enabled || !key || !model.trim() || batch" @click.stop="runSingle('candy', a)"><UiIcon :name="busyAccount(a) ? 'loader' : 'play'" :class="{spin:busyAccount(a)}" />{{ changing(a) ? '更新中' : testing(a) ? '测试中' : '测试' }}</button>
             </div>
             <section v-if="expanded.includes(a.account_id)" :id="'history-'+a.account_id" class="history-panel"><div class="history-title">历史记录 <span v-if="a.enabled && snapshot.settings.enabled && a.state.inspection_enabled!==false" class="meta">下次巡检 {{ time(a.next_inspection_at_ms) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div><div class="result-history"><div v-if="!history(a).length" class="none">暂无测试记录</div><article v-for="r in history(a)" :key="answerId(a,r)" class="history-card"><div class="history-card-head record-meta"><div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><span v-if="r.inspection" class="tag">自动巡检</span></div><span class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((r.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric">输入 {{ r.input_tokens ?? '—' }}</span><span class="metric">输出 {{ r.output_tokens ?? '—' }}</span><span class="metric">推理 {{ r.reasoning_tokens ?? '—' }}</span></span></div><div class="history-card-body"><div class="answer" :class="{expanded:answerExpanded.includes(answerId(a,r))}"><span class="verdict" :class="resultKind(r)"><UiIcon :name="resultIcon(r)" />{{ resultLabel(r) }}</span><button class="answer-toggle" type="button" :aria-expanded="answerExpanded.includes(answerId(a,r))" @click="answerExpanded=toggle(answerExpanded,answerId(a,r))"><UiIcon name="chevron-right" class="chev" />{{ answerExpanded.includes(answerId(a,r)) ? '收起' : '展开' }}</button><div class="answer-content" :class="r.error ? 'error' : 'markdown'"><template v-if="r.error">{{ r.error }}</template><ZMarkdown v-else :source="r.answer || ''" /></div></div></div></article></div></section>
@@ -510,12 +522,12 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="plAllSelected" :indeterminate="plSomeSelected" :disabled="plBatch || !selectableAccounts.length" @change="selectAllPelican(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>画面预览</div><div>启用</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="a in displayAccounts" :key="a.account_id" class="row" :class="{open:plExpanded.includes(a.account_id)}">
+          <article v-for="{ account: a, identity } in displayAccounts" :key="a.account_id" class="row" :class="{open:plExpanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="plExpanded=toggle(plExpanded,a.account_id)">
-              <label class="select-cell" @click.stop><input type="checkbox" :checked="plSelected.includes(a.account_id)" :aria-label="'选择 '+a.name" :disabled="!a.enabled || plBatch" @change="plSelected=toggle(plSelected,a.account_id)" /></label>
+              <label class="select-cell" @click.stop><input type="checkbox" :checked="plSelected.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || plBatch" @change="plSelected=toggle(plSelected,a.account_id)" /></label>
               <div class="credential">
                 <div class="account-identity">
-                  <button class="toggle" type="button" :aria-expanded="plExpanded.includes(a.account_id)" :aria-controls="'pl-history-'+a.account_id" @click.stop="plExpanded=toggle(plExpanded,a.account_id)"><UiIcon name="chevron-right" class="chev" /><span class="name" :title="masked ? '账户已脱敏' : a.name">{{ a.name }}</span></button>
+                  <AccountName :identity="identity" :aria-expanded="plExpanded.includes(a.account_id)" :aria-controls="'pl-history-'+a.account_id" @click.stop="plExpanded=toggle(plExpanded,a.account_id)" />
                   <span class="account-test-time"><UiIcon name="clock" />最近检测
                     <time v-if="lastPelican(a)?.time" :datetime="lastPelican(a)?.time">{{ time(lastPelican(a)?.time) }}</time><span v-else>尚无记录</span>
                   </span>
@@ -542,7 +554,7 @@ onUpdated(() => {
               <div class="row-meta" :class="{untested:!lastPelican(a)}">
                 <PelicanPreview v-if="lastPelican(a)?.status==='completed'" :key="lastPelican(a)!.id" :load="() => loadPage(a,lastPelican(a)!)" @open="openPelican($event,a,lastPelican(a)!)" />
                 <span v-else class="none">—</span>
-                <label class="switch" :title="a.enabled ? '停用此账号，停止分配请求' : '启用此账号，恢复分配请求'" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="a.name+' 账号启用'" :disabled="busyAccount(a)" @change="setScheduling(a, $event)" /></label>
+                <label class="switch" :title="a.enabled ? '停用此账号，停止分配请求' : '启用此账号，恢复分配请求'" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="identity.label+' 账号启用'" :disabled="busyAccount(a)" @change="setScheduling(a, $event)" /></label>
               </div>
               <button class="btn" type="button" :disabled="busyAccount(a) || !a.enabled || !key || !model.trim() || plBatch || clearing" @click.stop="runSingle('pelican', a)"><UiIcon :name="busyAccount(a) ? 'loader' : 'play'" :class="{spin:busyAccount(a)}" />{{ changing(a) ? '更新中' : testing(a) ? '测试中' : '测试' }}</button>
             </div>
@@ -601,12 +613,12 @@ onUpdated(() => {
           </div>
           <div class="list-head"><input type="checkbox" aria-label="选择全部可测试账户" :checked="auAllSelected" :indeterminate="auSomeSelected" :disabled="auBatch || !selectableAccounts.length" @change="selectAllAudio(($event.target as HTMLInputElement).checked)" /><div>账户 <small>（北京时间）</small></div><div>最近一次</div><div>最近 20 次</div><div>启用</div><div title="所有检测方式共用该账号的巡检开关">参与巡检</div><div></div></div>
           <div v-if="!visibleAccounts.length" class="empty">没有符合条件的 OpenAI 账号</div>
-          <article v-for="a in displayAccounts" :key="a.account_id" class="row" :class="{open:auExpanded.includes(a.account_id)}">
+          <article v-for="{ account: a, identity } in displayAccounts" :key="a.account_id" class="row" :class="{open:auExpanded.includes(a.account_id)}">
             <div class="list-row row-main" @click="auExpanded=toggle(auExpanded,a.account_id)">
-              <label class="select-cell" @click.stop><input type="checkbox" :checked="auSelected.includes(a.account_id)" :aria-label="'选择 '+a.name" :disabled="!a.enabled || auBatch" @change="auSelected=toggle(auSelected,a.account_id)" /></label>
+              <label class="select-cell" @click.stop><input type="checkbox" :checked="auSelected.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || auBatch" @change="auSelected=toggle(auSelected,a.account_id)" /></label>
               <div class="credential">
                 <div class="account-identity">
-                  <button class="toggle" type="button" :aria-expanded="auExpanded.includes(a.account_id)" :aria-controls="'audio-history-'+a.account_id" @click.stop="auExpanded=toggle(auExpanded,a.account_id)"><UiIcon name="chevron-right" class="chev" /><span class="name" :title="masked ? '账户已脱敏' : a.name">{{ a.name }}</span></button>
+                  <AccountName :identity="identity" :aria-expanded="auExpanded.includes(a.account_id)" :aria-controls="'audio-history-'+a.account_id" @click.stop="auExpanded=toggle(auExpanded,a.account_id)" />
                   <span class="account-test-time"><UiIcon name="clock" />最近检测
                     <time v-if="lastAudio(a)?.time" :datetime="lastAudio(a)?.time">{{ time(lastAudio(a)?.time) }}</time><span v-else>尚无记录</span>
                   </span>
@@ -636,8 +648,8 @@ onUpdated(() => {
                     @mouseenter="showAudioTip($event,a,r)" @mouseleave="hideTip"
                     @focus="showAudioTip($event,a,r)" @blur="hideTip" :aria-label="time(r.time)+' '+r.model+' '+audioLabel(r)" @click.stop="auExpanded.includes(a.account_id) || (auExpanded=toggle(auExpanded,a.account_id))"><UiIcon :name="audioIcon(r)" class="mark" :class="audioKind(r)" /></button>
                 </div>
-                <label class="switch" :title="a.enabled ? '停用此账号，停止分配请求' : '启用此账号，恢复分配请求'" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="a.name+' 账号启用'" :disabled="busyAccount(a)" @change="setScheduling(a, $event)" /></label>
-                <div class="inspection-cell" @click.stop><label class="switch" title="所有检测方式共用该账号的巡检开关"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="a.name+' 自动巡检'" @change="inspect(a)" /></label></div>
+                <label class="switch" :title="a.enabled ? '停用此账号，停止分配请求' : '启用此账号，恢复分配请求'" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="identity.label+' 账号启用'" :disabled="busyAccount(a)" @change="setScheduling(a, $event)" /></label>
+                <div class="inspection-cell" @click.stop><label class="switch" title="所有检测方式共用该账号的巡检开关"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="identity.label+' 自动巡检'" @change="inspect(a)" /></label></div>
               </div>
               <button class="btn" type="button" :disabled="busyAccount(a) || !a.enabled || !key || auBatch" @click.stop="runSingle('audio', a)"><UiIcon :name="busyAccount(a) ? 'loader' : 'audio'" :class="{spin:busyAccount(a)}" />{{ changing(a) ? '更新中' : testing(a) ? '快检中' : '快检' }}</button>
             </div>

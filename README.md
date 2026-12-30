@@ -14,7 +14,7 @@
 </p>
 
 > [!IMPORTANT]
-> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.11 适配 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。 按账号独立计时，每个北京时间自然小时最多开始一轮，轮间随机等待 30～60 分钟。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
+> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.12 修复了账号名称留空时列表标题空白的问题，沿用 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。 按账号独立计时，每个北京时间自然小时最多开始一轮，轮间随机等待 30～60 分钟。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/candy-dark.png">
@@ -40,7 +40,7 @@
 
 | 项目 | 要求 |
 | :--- | :--- |
-| 插件 | `community.degradation-test` · **v1.1.11**，不自动继承其他发布者的实例或历史 |
+| 插件 | `community.degradation-test` · **v1.1.12**，不自动继承其他发布者的实例或历史 |
 | 宿主 | Codex Proxy RS `>=3.70.0, <4.0.0` 且支持插件协议 v9，见 [plugin.json](plugin.json) |
 | 构建环境 | 以下以 Linux 本机构建为例：Rust 1.99.1+、Node.js 24、pnpm 11、[cpr-plugin CLI](https://github.com/zyycn/codex-proxy-rs/tree/v3.70.0/backend/apps/plugin-cli) |
 
@@ -82,7 +82,7 @@ cpr-plugin package \
 
 ## 自动巡检
 
-**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.11 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
+**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.12 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
 
 **首次配置** 在「设置 → 自动巡检」选一种检测方式、账号分组和客户端 Key，开启总开关并保存。三个页面共用这一套设置，每轮只执行选中的方式。切换页面不会改变巡检方式。
 
@@ -99,6 +99,7 @@ cpr-plugin package \
 糖果题同一轮答错后立即重试，默认每轮最多 3 次，答对即结束本轮。手动测试和批量测试不受上述时间限制，也不会重置自动巡检计时。升级时优先按最近一次自动巡检记录计算，历史已清空时使用旧计划时间保守估算。
 
 - 选择「全部 OpenAI 分组」可覆盖所有已启用且开启「参与巡检」的 OpenAI 账号。客户端 Key 用于发起请求和结算，须有对应账号和模型的权限。
+- 糖果、鹈鹕和音频快检优先显示自定义账号名称。名称留空时，第一行显示邮箱前缀，第二行显示完整邮箱。没有邮箱时显示 CPR 账号 ID。脱敏会同时隐藏名称和邮箱。插件不会修改 CPR 账号资料。
 - 账号先排 Pro（含 ProLite、ProMax），再排 Plus，最后排其他套餐。各组内已启用账号排在停用账号前面，同状态保留原顺序。「参与巡检」不影响排序。
 - 「参与巡检」决定单个账号是否接受检查，糖果页与音频页同步。三个页面的「启用」开关可以直接改变 CPR 账号调度状态，影响使用该账号的所有 Key。操作只针对当前账号，保留「参与巡检」设置和历史。正在测试的账号需等本轮结束再切换。
 - 「降级时停用账号」适用于糖果和音频快检。关闭后只记录结果。每次请求只针对当前账号，停用后所有使用该账号的 Key 都会受影响。
