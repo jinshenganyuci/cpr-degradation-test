@@ -22,7 +22,7 @@ use std::{
 const MAX_CONCURRENT_PELICANS: usize = 6;
 const RECONCILE_MAX_RESIDENT: Duration = Duration::from_secs(1200);
 const PELICAN_ACCEPT_MIN_BUDGET: Duration = Duration::from_secs(660);
-const INSPECTION_POLL_INTERVAL: Duration = Duration::from_secs(30);
+mod inspection;
 
 pub(crate) struct PelicanJob {
     account_id: String,
@@ -293,10 +293,20 @@ async fn route(
                 let (v, state) = get(host, &account_key(&id)).await?;
                 let (_, pl_state) = get(host, &pelican_key(&id)).await?;
                 let (_, audio_state) = get(host, &audio_key(&id)).await?;
-                if let Some(due) = cadence::scheduled(&state)
-                    .or_else(|| cadence::legacy_due(&id, &state, &pl_state, &audio_state))
+                let cadence = cadence::Cadence::for_account(&a);
+                if let Some(due) = cadence
+                    .scheduled(&state)
+                    .or_else(|| cadence.legacy_due(&id, &state, &pl_state, &audio_state))
                 {
                     a["next_inspection_at_ms"] = json!(window.next_allowed(due.max(now)));
+                } else if settings["enabled"] == true
+                    && in_scope(&a, &settings)
+                    && state["inspection_enabled"] != false
+                {
+                    a["first_inspection_pending"] = json!(true);
+                    if !window.is_open(now) {
+                        a["next_inspection_at_ms"] = json!(window.next_allowed(now));
+                    }
                 }
                 a["state"] = state;
                 a["version"] = json!(v);
@@ -1227,8 +1237,11 @@ pub async fn reconcile(
 ) -> Result<(), PluginFault> {
     let started = tokio::time::Instant::now();
     let mut pelican_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
-    let mut candy_task: Option<tokio::task::JoinHandle<Result<Duration, PluginFault>>> = None;
-    let mut next_candy = started;
+    let mut first = tokio::task::JoinSet::new();
+    let mut regular = tokio::task::JoinSet::new();
+    let mut scans = tokio::task::JoinSet::new();
+    let mut timers = inspection::Timers::new();
+    let mut next_scan = started;
 
     let can_accept_work = |started: tokio::time::Instant, host: &HostClient| -> bool {
         if started.elapsed() >= RECONCILE_MAX_RESIDENT {
@@ -1241,10 +1254,12 @@ pub async fn reconcile(
     loop {
         if cancellation.is_cancelled() {
             pelican_tasks.abort_all();
-            if let Some(task) = candy_task.take() {
-                task.abort();
-                let _ = task.await;
-            }
+            scans.abort_all();
+            first.abort_all();
+            regular.abort_all();
+            while scans.join_next().await.is_some() {}
+            while first.join_next().await.is_some() {}
+            while regular.join_next().await.is_some() {}
             while pelican_tasks.join_next().await.is_some() {}
             return Ok(());
         }
@@ -1252,7 +1267,9 @@ pub async fn reconcile(
         let accepting = can_accept_work(started, &host);
 
         if accepting {
-            while pelican_tasks.len() < MAX_CONCURRENT_PELICANS {
+            while pelican_tasks.len() < MAX_CONCURRENT_PELICANS
+                && pelican_tasks.len() + first.len() + regular.len() < inspection::CAPACITY
+            {
                 let Some(job) = queue.pop() else {
                     break;
                 };
@@ -1274,43 +1291,64 @@ pub async fn reconcile(
             }
         }
 
-        if accepting && candy_task.is_none() && tokio::time::Instant::now() >= next_candy {
-            let task_host = host.clone();
-            let task_running = running.clone();
-            candy_task = Some(tokio::spawn(async move {
-                reconcile_inspection_once(&task_host, task_running).await
-            }));
+        let available = inspection::CAPACITY - pelican_tasks.len() - first.len() - regular.len();
+        if accepting
+            && available > 0
+            && scans.is_empty()
+            && tokio::time::Instant::now() >= next_scan
+        {
+            scans.spawn(inspection::scan(
+                host.clone(),
+                running.clone(),
+                std::mem::take(&mut timers),
+            ));
         }
-
-        if !accepting && pelican_tasks.is_empty() && candy_task.is_none() {
+        if !accepting
+            && pelican_tasks.is_empty()
+            && first.is_empty()
+            && regular.is_empty()
+            && scans.is_empty()
+        {
             return Ok(());
         }
-
-        let wait_until = if accepting {
-            let rollover = started + RECONCILE_MAX_RESIDENT;
-            if candy_task.is_some() {
-                rollover
-            } else {
-                next_candy.min(rollover)
-            }
-        } else {
+        let wait_until = if !accepting {
             tokio::time::Instant::now() + Duration::from_secs(60)
+        } else if available == 0 || !scans.is_empty() {
+            started + RECONCILE_MAX_RESIDENT
+        } else {
+            next_scan.min(started + RECONCILE_MAX_RESIDENT)
         };
-
         tokio::select! {
             biased;
             () = cancellation.cancelled() => {}
-            Some(_) = pelican_tasks.join_next(), if !pelican_tasks.is_empty() => {}
-            delay = async {
-                match candy_task.as_mut() {
-                    Some(task) => task.await.ok().and_then(Result::ok),
-                    None => None,
+            Some(_) = pelican_tasks.join_next() => {}
+            Some(_) = first.join_next() => {}
+            Some(_) = regular.join_next() => {}
+            Some(scan) = scans.join_next() => {
+                next_scan = tokio::time::Instant::now() + inspection::POLL;
+                let Ok(Ok(mut batch)) = scan else { continue };
+                if !can_accept_work(started, &host) { continue; }
+                next_scan = batch.next;
+                timers = std::mem::take(&mut batch.timers);
+                let config = std::mem::take(&mut batch.config);
+                let kind = match config["inspection_mode"].as_str() {
+                    Some("pelican") => RunKind::Pelican,
+                    Some("audio") => RunKind::Audio,
+                    _ => RunKind::Candy,
+                };
+                for (initial, job) in batch.take_jobs(available, regular.len()) {
+                    let id = job.account["account_id"].as_str().unwrap();
+                    let Ok(guard) = acquire(running.clone(), id, kind) else { continue };
+                    let tasks = if initial { &mut first } else { &mut regular };
+                    let task_host = host.clone();
+                    let config = config.clone();
+                    tasks.spawn(async move {
+                        let _guard = guard;
+                        run_inspection(&task_host, job, config).await
+                    });
                 }
-            }, if candy_task.is_some() => {
-                candy_task = None;
-                next_candy = tokio::time::Instant::now() + delay.unwrap_or(INSPECTION_POLL_INTERVAL);
             }
-            () = queue.notified(), if accepting && pelican_tasks.len() < MAX_CONCURRENT_PELICANS => {}
+            () = queue.notified(), if accepting && available > 0 && pelican_tasks.len() < MAX_CONCURRENT_PELICANS => {}
             () = tokio::time::sleep_until(wait_until) => {}
         }
     }
@@ -1392,12 +1430,13 @@ fn device_action(
 async fn save_inspection(
     host: &HostClient,
     id: &str,
+    cadence: cadence::Cadence,
     finished_at: i64,
     action: Option<&Value>,
 ) -> Result<(), PluginFault> {
     for _ in 0..5 {
         let (v, mut saved) = get(host, &account_key(id)).await?;
-        cadence::schedule(&mut saved, id, finished_at);
+        cadence.schedule(&mut saved, id, finished_at);
         if let Some(action) = action {
             saved["last_disable"] = action.clone();
         }
@@ -1440,171 +1479,130 @@ async fn save_device_outcome(
     Err(PluginFault::new(ErrorCode::Conflict, "登出结果保存冲突"))
 }
 
-async fn reconcile_inspection_once(
+async fn run_inspection(
     host: &HostClient,
-    running: Running,
-) -> Result<Duration, PluginFault> {
-    let (_, s) = get(host, "settings").await?;
-    let config = settings(s);
-    if config["enabled"] != true {
-        return Ok(INSPECTION_POLL_INTERVAL);
-    }
-    validate_settings(&config)?;
-    if !effective_inspection_window(&config)
-        .await
-        .is_open(Utc::now().timestamp_millis())
-    {
-        return Ok(INSPECTION_POLL_INTERVAL);
-    }
+    job: inspection::Candidate,
+    config: Value,
+) -> Result<(), PluginFault> {
+    let inspection::Candidate {
+        account: a,
+        revision,
+        mut saved,
+    } = job;
+    let id = a["account_id"].as_str().unwrap();
+    let cadence = cadence::Cadence::for_account(&a);
     let mode = config["inspection_mode"].as_str().unwrap_or("candy");
-    let mut wake = tokio::time::Instant::now() + INSPECTION_POLL_INTERVAL;
-    for a in accounts(host).await? {
-        if !in_scope(&a, &config) {
-            continue;
+    // 发请求前用当前账号的版本占位。并发冲突或写入失败时，本轮不发请求。
+    // 重启或宿主取消任务也不能让同一账号马上再开一轮。
+    if settings(get(host, "settings").await?.1) != config
+        || !effective_inspection_window(&config)
+            .await
+            .is_open(Utc::now().timestamp_millis())
+    {
+        return Ok(());
+    }
+    cadence.schedule(&mut saved, id, Utc::now().timestamp_millis());
+    match put(host, &account_key(id), revision, saved).await {
+        Ok(_) => {}
+        Err(e) if e.code == ErrorCode::Conflict => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    // 只使用本轮自动巡检已保存的判定，手动测试和旧记录不会触发停用。
+    let round_verdict = match mode {
+        "audio" => {
+            let run_id = format!("inspection.audio.{}", Utc::now().timestamp_millis());
+            let (summary, verdict) = execute_audio(
+                host,
+                id,
+                config["client_key_id"].as_str().unwrap_or(""),
+                &run_id,
+                true,
+            )
+            .await;
+            save_audio_result(host, id, summary, verdict).await?;
+            verdict
         }
-        let id = a["account_id"].as_str().unwrap();
-        let (revision, mut saved) = get(host, &account_key(id)).await?;
-        if saved["inspection_enabled"] == false {
-            continue;
+        "pelican" => {
+            let variant_id = config["pelican_variant"].as_str().unwrap_or("original");
+            let variant =
+                pelican::find_variant(variant_id).unwrap_or(&pelican::PELICAN_VARIANTS[0]);
+            let run_id = format!("inspection.pelican.{}", Utc::now().timestamp_millis());
+            let (mut summary, html) = execute_pelican(
+                host,
+                id,
+                config["client_key_id"].as_str().unwrap_or(""),
+                config["model"].as_str().unwrap_or(""),
+                config["effort"].as_str().unwrap_or("low"),
+                variant,
+                &run_id,
+            )
+            .await;
+            summary["inspection"] = json!(true);
+            save_pelican_result(host, id, summary, html).await?;
+            None
         }
-        let due = match cadence::scheduled(&saved) {
-            Some(t) => Some(t),
-            None => {
-                let (_, pl) = get(host, &pelican_key(id)).await?;
-                let (_, audio) = get(host, &audio_key(id)).await?;
-                cadence::legacy_due(id, &saved, &pl, &audio)
-            }
-        };
-        let now = Utc::now().timestamp_millis();
-        if let Some(at) = due.filter(|at| *at > now) {
-            let remaining = Duration::from_millis((at - now) as u64);
-            if remaining < INSPECTION_POLL_INTERVAL {
-                wake = wake.min(tokio::time::Instant::now() + remaining);
-            }
-            continue;
-        }
-        let kind = match mode {
-            "pelican" => RunKind::Pelican,
-            "audio" => RunKind::Audio,
-            _ => RunKind::Candy,
-        };
-        let Ok(_guard) = acquire(running.clone(), id, kind) else {
-            continue;
-        };
-        // 发请求前用当前账号的版本占位。并发冲突或写入失败时，本轮不发请求。
-        // 重启或宿主取消任务也不能让同一账号马上再开一轮。
-        if settings(get(host, "settings").await?.1) != config
-            || !effective_inspection_window(&config)
-                .await
-                .is_open(Utc::now().timestamp_millis())
-        {
-            return Ok(INSPECTION_POLL_INTERVAL);
-        }
-        cadence::schedule(&mut saved, id, Utc::now().timestamp_millis());
-        match put(host, &account_key(id), revision, saved).await {
-            Ok(_) => {}
-            Err(e) if e.code == ErrorCode::Conflict => continue,
-            Err(e) => return Err(e),
-        }
-        // 只使用本轮自动巡检已保存的判定，手动测试和旧记录不会触发停用。
-        let round_verdict = match mode {
-            "audio" => {
-                let run_id = format!("inspection.audio.{}", Utc::now().timestamp_millis());
-                let (summary, verdict) = execute_audio(
+        _ => {
+            let max = config["max_tests_per_account"].as_u64().unwrap_or(3);
+            let mut verdict = None;
+            for n in 0..max {
+                let (_, current) = get(host, "settings").await?;
+                if settings(current) != config
+                    || !effective_inspection_window(&config)
+                        .await
+                        .is_open(Utc::now().timestamp_millis())
+                {
+                    // 设置或开放时段在重试期间变化，仍要从本轮结束时计时。
+                    break;
+                }
+                let r = execute(
                     host,
                     id,
-                    config["client_key_id"].as_str().unwrap_or(""),
-                    &run_id,
+                    &config,
+                    &format!("inspection.{}.{}", Utc::now().timestamp_millis(), n),
                     true,
                 )
                 .await;
-                save_audio_result(host, id, summary, verdict).await?;
-                verdict
-            }
-            "pelican" => {
-                let variant_id = config["pelican_variant"].as_str().unwrap_or("original");
-                let variant =
-                    pelican::find_variant(variant_id).unwrap_or(&pelican::PELICAN_VARIANTS[0]);
-                let run_id = format!("inspection.pelican.{}", Utc::now().timestamp_millis());
-                let (mut summary, html) = execute_pelican(
-                    host,
-                    id,
-                    config["client_key_id"].as_str().unwrap_or(""),
-                    config["model"].as_str().unwrap_or(""),
-                    config["effort"].as_str().unwrap_or("low"),
-                    variant,
-                    &run_id,
-                )
-                .await;
-                summary["inspection"] = json!(true);
-                save_pelican_result(host, id, summary, html).await?;
-                None
-            }
-            _ => {
-                let max = config["max_tests_per_account"].as_u64().unwrap_or(3);
-                let mut verdict = None;
-                for n in 0..max {
-                    let (_, current) = get(host, "settings").await?;
-                    if settings(current) != config
-                        || !effective_inspection_window(&config)
-                            .await
-                            .is_open(Utc::now().timestamp_millis())
-                    {
-                        // 设置或开放时段在重试期间变化，仍要从本轮结束时计时。
-                        break;
-                    }
-                    let r = execute(
-                        host,
-                        id,
-                        &config,
-                        &format!("inspection.{}.{}", Utc::now().timestamp_millis(), n),
-                        true,
-                    )
-                    .await;
-                    let pass = r["status"] == "completed" && r["ok"] == true;
-                    let graded = r["status"] == "completed";
-                    if pass {
-                        verdict = Some("normal");
-                    } else if graded && n + 1 == max {
-                        verdict = Some("degraded");
-                    }
-                    save_result(host, id, r, verdict).await?;
-                    if pass || !graded {
-                        break;
-                    }
+                let pass = r["status"] == "completed" && r["ok"] == true;
+                let graded = r["status"] == "completed";
+                if pass {
+                    verdict = Some("normal");
+                } else if graded && n + 1 == max {
+                    verdict = Some("degraded");
                 }
-                verdict
+                save_result(host, id, r, verdict).await?;
+                if pass || !graded {
+                    break;
+                }
             }
-        };
-        let finished_at = Utc::now().timestamp_millis();
-        if !should_disable(&config, round_verdict) {
-            save_inspection(host, id, finished_at, None).await?;
-            // 其他账号可能也已到期，无需再固定等 30 秒。
-            return Ok(Duration::ZERO);
+            verdict
         }
-        // 所有账号操作均在 CAS 重试循环以外，仅处理当前已落库的判定。
-        let review = still_current(host, id, &a, &config, true).await;
-        let outcome = match review {
-            Ok(()) => scheduling::set_enabled(host, id, false).await,
-            Err(_) => scheduling::Outcome::Skipped,
-        };
-        let sign_out = device_action(&config, &a, &outcome);
-        let mut action = json!({"time": Utc::now().to_rfc3339(), "outcome": outcome, "mode": mode});
-        if let Err(reason) = review {
-            action["skip_reason"] = json!(reason);
-        }
-        if let Some(status) = sign_out {
-            action["sign_out"] = json!(status);
-        }
-        save_inspection(host, id, finished_at, Some(&action)).await?;
-        if sign_out == Some(devices::Outcome::Pending) {
-            let result =
-                devices::sign_out_all(host, id, still_current(host, id, &a, &config, false)).await;
-            save_device_outcome(host, id, &action, result).await?;
-        }
-        return Ok(Duration::ZERO);
+    };
+    let finished_at = Utc::now().timestamp_millis();
+    if !should_disable(&config, round_verdict) {
+        save_inspection(host, id, cadence, finished_at, None).await?;
+        return Ok(());
     }
-    Ok(wake.saturating_duration_since(tokio::time::Instant::now()))
+    // 所有账号操作均在 CAS 重试循环以外，仅处理当前已落库的判定。
+    let review = still_current(host, id, &a, &config, true).await;
+    let outcome = match review {
+        Ok(()) => scheduling::set_enabled(host, id, false).await,
+        Err(_) => scheduling::Outcome::Skipped,
+    };
+    let sign_out = device_action(&config, &a, &outcome);
+    let mut action = json!({"time": Utc::now().to_rfc3339(), "outcome": outcome, "mode": mode});
+    if let Err(reason) = review {
+        action["skip_reason"] = json!(reason);
+    }
+    if let Some(status) = sign_out {
+        action["sign_out"] = json!(status);
+    }
+    save_inspection(host, id, cadence, finished_at, Some(&action)).await?;
+    if sign_out == Some(devices::Outcome::Pending) {
+        let result =
+            devices::sign_out_all(host, id, still_current(host, id, &a, &config, false)).await;
+        save_device_outcome(host, id, &action, result).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

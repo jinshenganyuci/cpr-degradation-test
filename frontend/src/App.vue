@@ -111,6 +111,15 @@ function time(value?:string|number) {
   const ms = value == null ? NaN : new Date(value).getTime()
   return Number.isFinite(ms) ? beijingTime.format(ms) : '—'
 }
+function inspectionSchedule(a: Account) {
+  const settings = snapshot.value?.settings
+  if (!settings?.enabled || !a.enabled || a.state.inspection_enabled === false ||
+      (settings.group_id && !a.group_ids.includes(settings.group_id))) return ''
+  if (a.first_inspection_pending) {
+    return a.next_inspection_at_ms ? '首检待开放 · ' + time(a.next_inspection_at_ms) : '等待自动首检'
+  }
+  return a.next_inspection_at_ms ? '下次巡检 ' + time(a.next_inspection_at_ms) : ''
+}
 const toggle = (ids:string[],id:string) => ids.includes(id)?ids.filter(v=>v!==id):[...ids,id]
 
 let pendingRefresh: Promise<Snapshot | undefined> | undefined
@@ -480,7 +489,7 @@ onUpdated(() => {
                 <span class="account-test-time"><UiIcon name="clock" />最近检测
                   <time v-if="last(a)?.time" :datetime="last(a)?.time">{{ time(last(a)?.time) }}</time><span v-else>尚无记录</span>
                 </span>
-              </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
+              </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
                 <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabel(a.state.last_disable) }}</span>
                 <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabel(a.state.last_disable) }}</span></div></div>
               <div class="latest"><template v-if="testing(a)"><span class="verdict"><UiIcon name="loader" class="spin" />测试中</span></template><template v-else-if="last(a)"><div class="latest-top"><span class="verdict" :class="resultKind(last(a))"><UiIcon :name="resultIcon(last(a))" />{{ resultLabel(last(a)) }}</span><span class="model-meta meta mono" :title="last(a)?.model+' / '+last(a)?.effort">{{ last(a)?.model }} / {{ last(a)?.effort }}</span></div><div class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((last(a)?.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric" title="输入 Token"><UiIcon name="arrow-down" />{{ last(a)?.input_tokens ?? '—' }}</span><span class="metric" title="输出 Token"><UiIcon name="arrow-up" />{{ last(a)?.output_tokens ?? '—' }}</span></div></template><span v-else class="none">尚未测试</span></div>
@@ -489,7 +498,7 @@ onUpdated(() => {
                 @focus="showTip($event,a,r)" @blur="hideTip" :aria-label="time(r.time)+' '+r.model+' '+resultLabel(r)" @click.stop="expanded.includes(a.account_id) || (expanded=toggle(expanded,a.account_id))"><UiIcon :name="resultIcon(r)" class="mark" :class="[resultKind(r),{dim:!scopedResult(r)}]" /></button></div><label class="switch" :title="a.enabled ? '停用此账号，停止分配请求' : '启用此账号，恢复分配请求'" @click.stop><input type="checkbox" role="switch" :checked="a.enabled" :aria-label="identity.label+' 账号启用'" :disabled="busyAccount(a)" @change="setScheduling(a, $event)" /></label><div class="inspection-cell" @click.stop><label class="switch" title="所有检测方式共用该账号的巡检开关"><input type="checkbox" role="switch" :checked="a.state.inspection_enabled!==false" :disabled="busyAccount(a)" :aria-label="identity.label+' 自动巡检'" @change="inspect(a)" /></label></div></div>
               <button class="btn" type="button" :disabled="busyAccount(a) || !a.enabled || !key || !model.trim() || batch" @click.stop="runSingle('candy', a)"><UiIcon :name="busyAccount(a) ? 'loader' : 'play'" :class="{spin:busyAccount(a)}" />{{ changing(a) ? '更新中' : testing(a) ? '测试中' : '测试' }}</button>
             </div>
-            <section v-if="expanded.includes(a.account_id)" :id="'history-'+a.account_id" class="history-panel"><div class="history-title">历史记录 <span v-if="a.enabled && snapshot.settings.enabled && a.state.inspection_enabled!==false" class="meta">下次巡检 {{ time(a.next_inspection_at_ms) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div><div class="result-history"><div v-if="!history(a).length" class="none">暂无测试记录</div><article v-for="r in history(a)" :key="answerId(a,r)" class="history-card"><div class="history-card-head record-meta"><div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><span v-if="r.inspection" class="tag">自动巡检</span></div><span class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((r.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric">输入 {{ r.input_tokens ?? '—' }}</span><span class="metric">输出 {{ r.output_tokens ?? '—' }}</span><span class="metric">推理 {{ r.reasoning_tokens ?? '—' }}</span></span></div><div class="history-card-body"><div class="answer" :class="{expanded:answerExpanded.includes(answerId(a,r))}"><span class="verdict" :class="resultKind(r)"><UiIcon :name="resultIcon(r)" />{{ resultLabel(r) }}</span><button class="answer-toggle" type="button" :aria-expanded="answerExpanded.includes(answerId(a,r))" @click="answerExpanded=toggle(answerExpanded,answerId(a,r))"><UiIcon name="chevron-right" class="chev" />{{ answerExpanded.includes(answerId(a,r)) ? '收起' : '展开' }}</button><div class="answer-content" :class="r.error ? 'error' : 'markdown'"><template v-if="r.error">{{ r.error }}</template><ZMarkdown v-else :source="r.answer || ''" /></div></div></div></article></div></section>
+            <section v-if="expanded.includes(a.account_id)" :id="'history-'+a.account_id" class="history-panel"><div class="history-title">历史记录 <span v-if="inspectionSchedule(a)" class="meta">{{ inspectionSchedule(a) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div><div class="result-history"><div v-if="!history(a).length" class="none">暂无测试记录</div><article v-for="r in history(a)" :key="answerId(a,r)" class="history-card"><div class="history-card-head record-meta"><div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><span v-if="r.inspection" class="tag">自动巡检</span></div><span class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((r.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric">输入 {{ r.input_tokens ?? '—' }}</span><span class="metric">输出 {{ r.output_tokens ?? '—' }}</span><span class="metric">推理 {{ r.reasoning_tokens ?? '—' }}</span></span></div><div class="history-card-body"><div class="answer" :class="{expanded:answerExpanded.includes(answerId(a,r))}"><span class="verdict" :class="resultKind(r)"><UiIcon :name="resultIcon(r)" />{{ resultLabel(r) }}</span><button class="answer-toggle" type="button" :aria-expanded="answerExpanded.includes(answerId(a,r))" @click="answerExpanded=toggle(answerExpanded,answerId(a,r))"><UiIcon name="chevron-right" class="chev" />{{ answerExpanded.includes(answerId(a,r)) ? '收起' : '展开' }}</button><div class="answer-content" :class="r.error ? 'error' : 'markdown'"><template v-if="r.error">{{ r.error }}</template><ZMarkdown v-else :source="r.answer || ''" /></div></div></div></article></div></section>
           </article>
         </section>
       </section>
@@ -532,7 +541,7 @@ onUpdated(() => {
                     <time v-if="lastPelican(a)?.time" :datetime="lastPelican(a)?.time">{{ time(lastPelican(a)?.time) }}</time><span v-else>尚无记录</span>
                   </span>
                 </div>
-                <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span></div>
+                <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span></div>
               </div>
               <div class="latest">
                 <template v-if="testing(a)"><span class="verdict"><UiIcon name="loader" class="spin" />测试中</span></template>
@@ -559,7 +568,7 @@ onUpdated(() => {
               <button class="btn" type="button" :disabled="busyAccount(a) || !a.enabled || !key || !model.trim() || plBatch || clearing" @click.stop="runSingle('pelican', a)"><UiIcon :name="busyAccount(a) ? 'loader' : 'play'" :class="{spin:busyAccount(a)}" />{{ changing(a) ? '更新中' : testing(a) ? '测试中' : '测试' }}</button>
             </div>
             <section v-if="plExpanded.includes(a.account_id)" :id="'pl-history-'+a.account_id" class="history-panel">
-              <div class="history-title">鹈鹕历史记录</div>
+              <div class="history-title">鹈鹕历史记录 <span v-if="inspectionSchedule(a)" class="meta">{{ inspectionSchedule(a) }}</span></div>
               <div class="result-history">
                 <div v-if="!a.pelicans?.length" class="none">暂无测试记录</div>
                 <article v-for="r in pelicanHistory(a)" :key="r.id" class="history-card">
@@ -623,7 +632,7 @@ onUpdated(() => {
                     <time v-if="lastAudio(a)?.time" :datetime="lastAudio(a)?.time">{{ time(lastAudio(a)?.time) }}</time><span v-else>尚无记录</span>
                   </span>
                 </div>
-                <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
+                <div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
                 <span v-if="a.state.last_disable?.sign_out && !a.enabled" class="tag" :class="{warn:a.state.last_disable.sign_out!=='requested'}" :title="disableSummary(a.state.last_disable)">{{ signOutLabel(a.state.last_disable) }}</span>
                 <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabel(a.state.last_disable) }}</span></div>
               </div>
@@ -654,7 +663,7 @@ onUpdated(() => {
               <button class="btn" type="button" :disabled="busyAccount(a) || !a.enabled || !key || auBatch" @click.stop="runSingle('audio', a)"><UiIcon :name="busyAccount(a) ? 'loader' : 'audio'" :class="{spin:busyAccount(a)}" />{{ changing(a) ? '更新中' : testing(a) ? '快检中' : '快检' }}</button>
             </div>
             <section v-if="auExpanded.includes(a.account_id)" :id="'audio-history-'+a.account_id" class="history-panel">
-              <div class="history-title">音频快检历史 <span v-if="a.enabled && snapshot.settings.enabled && a.state.inspection_enabled!==false" class="meta">下次巡检 {{ time(a.next_inspection_at_ms) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div>
+              <div class="history-title">音频快检历史 <span v-if="inspectionSchedule(a)" class="meta">{{ inspectionSchedule(a) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div>
               <div class="result-history">
                 <div v-if="!audioHistory(a).length" class="none">暂无音频快检记录</div>
                 <article v-for="r in audioHistory(a)" :key="audioId(a,r)" class="history-card">
@@ -709,8 +718,9 @@ onUpdated(() => {
             </div>
             <p class="settings-note settings-span">自动巡检优先使用中转网关的开放时段。无法读取网关时，使用插件的备用巡检时段。</p>
             <div class="field settings-span">
-              <span>每个账号的巡检间隔 · 随机 30～60 分钟</span>
-              <p class="settings-note">同一账号每个自然小时最多开始一轮，不同账号独立计时。例如 10:10 结束，下轮安排在 11:00～11:10。遇到暂停时段或排队会顺延，手动测试不影响计时。</p>
+              <span>新号自动首检 · Plus 每 30 分钟 · 其他套餐随机 30～60 分钟</span>
+              <p class="settings-note">开放时段内，每 5 秒检查一次新账号，优先并行首检，目标在 15 秒内开始。暂停期间加入的账号会等到开放后再测。</p>
+              <p class="settings-note">从每轮结束起算。若 10:10 结束，Plus 下次计划在 10:40，Pro 和其他套餐在 11:00～11:10 随机开始。暂停或排队时顺延，手动测试不影响计时。</p>
               <p v-if="draft.inspection_mode === 'candy'" class="settings-note">同一轮答错会立即重试，答对即结束。等待时间从本轮结束时算起。</p>
             </div>
             <label v-if="draft.inspection_mode === 'candy'" class="field"><span>每账号每轮最多测试次数</span><input v-model.number="draft.max_tests_per_account" type="number" min="1" max="10" required aria-label="每账号每轮最多测试次数" /></label>

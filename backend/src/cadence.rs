@@ -20,44 +20,78 @@ fn sample(anchor: i64, draw: u64) -> i64 {
     lower + (draw % (upper - lower + 1) as u64) as i64
 }
 
-/// 先用开轮时间占位，正常收尾时按最后一次检测结束时间重新计时。
-pub fn schedule(state: &mut Value, id: &str, anchor: i64) {
-    let draw = RandomState::new().hash_one((id, anchor));
-    state["last_inspection_at_ms"] = json!(anchor);
-    state["next_at_ms"] = json!(sample(anchor, draw));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cadence {
+    Plus,
+    CrossHour,
 }
 
-pub fn scheduled(state: &Value) -> Option<i64> {
-    let anchor = state["last_inspection_at_ms"].as_i64()?;
-    let (lower, upper) = bounds(anchor);
-    Some(
-        state["next_at_ms"]
-            .as_i64()
-            .unwrap_or(upper)
-            .clamp(lower, upper),
-    )
-}
+impl Cadence {
+    pub fn for_account(account: &Value) -> Self {
+        if account["plan_type"]
+            .as_str()
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("plus"))
+        {
+            Self::Plus
+        } else {
+            Self::CrossHour
+        }
+    }
 
-/// 旧版只有下一轮时间。优先从三种检测的自动记录还原上轮结束时间。
-/// 升级前后可能多次刷新页面，迁移采用与账号和结束时间绑定的固定随机偏移。
-pub fn legacy_due(id: &str, state: &Value, pelican: &Value, audio: &Value) -> Option<i64> {
-    let anchor = [state, pelican, audio]
-        .into_iter()
-        .filter_map(|s| s["results"].as_array())
-        .flatten()
-        .filter(|r| r["inspection"] == true)
-        .filter_map(|r| {
-            let start = DateTime::parse_from_rfc3339(r["time"].as_str()?).ok()?;
-            let elapsed = r["duration_ms"].as_i64().unwrap_or(0).max(0);
-            start.timestamp_millis().checked_add(elapsed)
-        })
-        .max()
-        // 历史被清空时按旧版最短可配间隔 1 分钟保守推算，避免过早复测。
-        .or_else(|| state["next_at_ms"].as_i64()?.checked_sub(MINUTE))?;
-    let seed = format!("inspection-v1:{id}:{anchor}");
-    let digest = crate::window::sha256(seed.as_bytes());
-    let draw = u64::from_be_bytes(digest[..8].try_into().unwrap());
-    Some(sample(anchor, draw))
+    /// 请求前先占位，正常收尾后从本轮最后一次检测结束起算。
+    pub fn schedule(self, state: &mut Value, id: &str, anchor: i64) {
+        let next = match self {
+            Self::Plus => anchor.saturating_add(30 * MINUTE),
+            Self::CrossHour => sample(anchor, RandomState::new().hash_one((id, anchor))),
+        };
+        state["last_inspection_at_ms"] = json!(anchor);
+        state["next_at_ms"] = json!(next);
+    }
+
+    pub fn scheduled(self, state: &Value) -> Option<i64> {
+        let anchor = state["last_inspection_at_ms"].as_i64()?;
+        // 从上一轮结束时间计算，升级前写入的随机计划不会拖延 Plus。
+        if self == Self::Plus {
+            return Some(anchor.saturating_add(30 * MINUTE));
+        }
+        let (lower, upper) = bounds(anchor);
+        Some(
+            state["next_at_ms"]
+                .as_i64()
+                .unwrap_or(upper)
+                .clamp(lower, upper),
+        )
+    }
+
+    /// 旧版本优先用三种检测的自动记录还原上轮结束时间，忽略手动测试。
+    pub fn legacy_due(
+        self,
+        id: &str,
+        state: &Value,
+        pelican: &Value,
+        audio: &Value,
+    ) -> Option<i64> {
+        let anchor = [state, pelican, audio]
+            .into_iter()
+            .filter_map(|s| s["results"].as_array())
+            .flatten()
+            .filter(|r| r["inspection"] == true)
+            .filter_map(|r| {
+                let start = DateTime::parse_from_rfc3339(r["time"].as_str()?).ok()?;
+                let elapsed = r["duration_ms"].as_i64().unwrap_or(0).max(0);
+                start.timestamp_millis().checked_add(elapsed)
+            })
+            .max()
+            // 历史被清空时按旧版最短可配间隔 1 分钟保守推算，避免过早复测。
+            .or_else(|| state["next_at_ms"].as_i64()?.checked_sub(MINUTE))?;
+        if self == Self::Plus {
+            return Some(anchor.saturating_add(30 * MINUTE));
+        }
+        let seed = format!("inspection-v1:{id}:{anchor}");
+        let digest = crate::window::sha256(seed.as_bytes());
+        let draw = u64::from_be_bytes(digest[..8].try_into().unwrap());
+        Some(sample(anchor, draw))
+    }
 }
 
 #[cfg(test)]
@@ -98,16 +132,24 @@ mod tests {
     fn account_timers_survive_reload_and_never_run_early() {
         let mut a = json!({"inspection_enabled":true});
         let mut b = json!({});
-        schedule(&mut a, "a", 10 * HOUR + 5 * MINUTE);
-        schedule(&mut b, "b", 11 * HOUR + 45 * MINUTE);
+        Cadence::CrossHour.schedule(&mut a, "a", 10 * HOUR + 5 * MINUTE);
+        Cadence::CrossHour.schedule(&mut b, "b", 11 * HOUR + 45 * MINUTE);
         let reload: Value = serde_json::from_str(&a.to_string()).unwrap();
-        assert_eq!(scheduled(&a), scheduled(&reload));
-        assert!(scheduled(&a).unwrap() < scheduled(&b).unwrap());
+        assert_eq!(
+            Cadence::CrossHour.scheduled(&a),
+            Cadence::CrossHour.scheduled(&reload)
+        );
+        assert!(
+            Cadence::CrossHour.scheduled(&a).unwrap() < Cadence::CrossHour.scheduled(&b).unwrap()
+        );
         assert_eq!(a["inspection_enabled"], true);
         a["next_at_ms"] = json!(10 * HOUR + 35 * MINUTE);
-        assert_eq!(scheduled(&a), Some(11 * HOUR));
+        assert_eq!(Cadence::CrossHour.scheduled(&a), Some(11 * HOUR));
         a["next_at_ms"] = json!(15 * HOUR);
-        assert_eq!(scheduled(&a), Some(11 * HOUR + 5 * MINUTE));
+        assert_eq!(
+            Cadence::CrossHour.scheduled(&a),
+            Some(11 * HOUR + 5 * MINUTE)
+        );
     }
 
     #[test]
@@ -118,11 +160,60 @@ mod tests {
         let pl = json!({"results":[{"inspection":true,"time":"1970-01-01T00:43:00Z"}]});
         let audio = json!({"results":[{"inspection":true,"time":"1970-01-01T00:59:59Z","duration_ms":1000}]});
         let empty = json!({});
-        let old = legacy_due("a", &state, &empty, &empty).unwrap();
+        let old = Cadence::CrossHour
+            .legacy_due("a", &state, &empty, &empty)
+            .unwrap();
         assert!((HOUR..=HOUR + 10 * MINUTE + 5000).contains(&old));
-        assert_eq!(legacy_due("a", &state, &empty, &empty), Some(old));
-        assert!(legacy_due("a", &state, &pl, &empty).unwrap() >= 73 * MINUTE);
-        assert_eq!(legacy_due("a", &state, &pl, &audio), Some(2 * HOUR));
-        assert_eq!(legacy_due("a", &empty, &empty, &empty), None);
+        assert_eq!(
+            Cadence::CrossHour.legacy_due("a", &state, &empty, &empty),
+            Some(old)
+        );
+        assert!(
+            Cadence::CrossHour
+                .legacy_due("a", &state, &pl, &empty)
+                .unwrap()
+                >= 73 * MINUTE
+        );
+        assert_eq!(
+            Cadence::CrossHour.legacy_due("a", &state, &pl, &audio),
+            Some(2 * HOUR)
+        );
+        assert_eq!(
+            Cadence::CrossHour.legacy_due("a", &empty, &empty, &empty),
+            None
+        );
+    }
+
+    #[test]
+    fn plus_uses_exactly_thirty_minutes_even_with_old_random_deadlines() {
+        let plus = Cadence::for_account(&json!({"plan_type":" Plus "}));
+        assert_eq!(plus, Cadence::Plus);
+        for name in ["Pro", "promax", "free", "plus_team", ""] {
+            assert_eq!(
+                Cadence::for_account(&json!({"plan_type":name})),
+                Cadence::CrossHour
+            );
+        }
+        for n in 0..60 {
+            let start = 23 * HOUR + n * MINUTE + 1234;
+            let mut state = json!({});
+            Cadence::CrossHour.schedule(&mut state, "id", start);
+            assert_eq!(plus.scheduled(&state), Some(start + 30 * MINUTE));
+            plus.schedule(&mut state, "id", start);
+            assert_eq!(state["next_at_ms"], start + 30 * MINUTE);
+            assert_eq!(plus.scheduled(&state), Some(start + 30 * MINUTE));
+            assert!(Cadence::CrossHour.scheduled(&state).unwrap() >= 24 * HOUR);
+        }
+    }
+
+    #[test]
+    fn plus_legacy_history_and_first_inspection_are_distinct() {
+        let state = json!({"results":[{"inspection":true, "time":"1970-01-01T00:05:00Z","duration_ms":2345}]});
+        let empty = json!({});
+        assert_eq!(
+            Cadence::Plus.legacy_due("a", &empty, &empty, &state),
+            Some(35 * MINUTE + 2345)
+        );
+        assert_eq!(Cadence::Plus.legacy_due("a", &empty, &empty, &empty), None);
     }
 }
