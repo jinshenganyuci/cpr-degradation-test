@@ -1,5 +1,7 @@
 export interface Result {
   run_id: string; time: string; model: string; effort: string; status: string; ok: boolean
+  round_id?: string; inspection_stage?: 'tibo' | 'candy_review'; stage_attempt?: number
+  inspection_step?: 'retry' | 'review' | 'normal' | 'degraded' | 'inconclusive'
   admission_error?: string; answer?: string; error?: string; skipped?: boolean; duration_ms?: number; input_tokens?: number
   output_tokens?: number; reasoning_tokens?: number; inspection?: boolean; manual_inspection?: boolean
 }

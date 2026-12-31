@@ -31,13 +31,6 @@ impl Question {
         }
     }
 
-    pub(super) fn attempts(self, configured: u64) -> u64 {
-        match self {
-            Self::Tibo => configured.min(3),
-            Self::Candy => configured,
-        }
-    }
-
     pub(super) fn grade(self, completed: bool, text: &str) -> Option<bool> {
         if !completed || text.trim().is_empty() {
             return None;
@@ -155,14 +148,11 @@ mod tests {
     }
 
     #[test]
-    fn tibo_has_its_own_history_and_at_most_three_inspection_attempts() {
+    fn tibo_has_its_own_history() {
         assert_ne!(
             Question::Candy.history_key("a"),
             Question::Tibo.history_key("a")
         );
         assert_ne!(Question::Tibo.history_key("a"), "audio.a");
-        assert_eq!(Question::Tibo.attempts(2), 2);
-        assert_eq!(Question::Tibo.attempts(10), 3);
-        assert_eq!(Question::Candy.attempts(10), 10);
     }
 }

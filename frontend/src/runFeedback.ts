@@ -4,6 +4,30 @@ export function questionResults(account: Account, mode: QuestionMode): Result[] 
   return (mode === 'tibo' ? account.tibo_results : account.state.results) ?? []
 }
 
+// 仅通过本轮完整 ID 关联两份历史。旧记录和普通测试没有阶段信息。
+export function reviewLabel(account: Account, result: Result): string {
+  const { round_id, inspection_stage, stage_attempt, inspection_step } = result
+  if (!result.inspection || !round_id || !inspection_stage || !stage_attempt || !inspection_step) return ''
+  const review = inspection_stage === 'candy_review'
+  const phase = review ? '糖果复核' : 'Tibo 初检'
+  let detail: string
+  switch (inspection_step) {
+    case 'review': {
+      const end = account.state.results?.find(r => r.inspection && r.round_id === round_id
+        && r.inspection_stage === 'candy_review' && r.inspection_step !== 'retry')
+      detail = end?.inspection_step === 'normal' ? '糖果复核通过'
+        : end?.inspection_step === 'degraded' ? '糖果也全错，确认降级'
+        : end?.inspection_step === 'inconclusive' ? '糖果复核无结论' : '转糖果复核'
+      break
+    }
+    case 'retry': detail = '答错重试'; break
+    case 'normal': detail = '本轮正常'; break
+    case 'inconclusive': detail = '中止，未判降级'; break
+    case 'degraded': detail = '两阶段全错，确认降级'; break
+  }
+  return phase + ' ' + stage_attempt + '/3 · ' + detail + ' · #' + round_id.slice(0, 8)
+}
+
 export function accuracy(records: Result[], model: string, effort: string) {
   const graded = records.filter(r => r.model === model && r.effort === effort
     && r.status === 'completed' && !r.error && !r.skipped)

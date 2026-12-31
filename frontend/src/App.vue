@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, onUpdated, reactive, ref, shallowRef, watch } from 'vue'
-import { accuracy, batchSummary, questionOutcome, questionResults, newRunId, recordOutcome, type Outcome } from './runFeedback'
+import { accuracy, reviewLabel, batchSummary, questionOutcome, questionResults, newRunId, recordOutcome, type Outcome } from './runFeedback'
 import { orderForDisplay } from './accountOrder'
 import { accountIdentity } from './accountIdentity'
 import AccountName from './AccountName.vue'
@@ -60,10 +60,8 @@ const inspectionModeOptions: { value: InspectionMode; label: string }[] = [
   { value: 'pelican', label: '鹈鹕' },
 ]
 const inspectionModeLabel = (mode?: string) => inspectionModeOptions.find(o => o.value === mode)?.label || '旧版检测'
-const inspectionLimit = computed({
-  get: () => draft.inspection_mode === 'tibo' && draft.max_tests_per_account > 3 ? 3 : draft.max_tests_per_account,
-  set: (count: number) => { draft.max_tests_per_account = count },
-})
+const reviewRule = 'Tibo 巡检连续答错 3 次后，立即用糖果题复核。糖果也连续答错 3 次才确认降级，按设置停用账号并请求登出全部设备。'
+const reviewStop = 'Tibo 答 True 或糖果答 21 即判正常。报错、超时或空回复会中止本轮，不停用、不登出。'
 const inspectionStatus = computed(() => {
   const settings = snapshot.value?.settings
   if (!settings?.enabled) return '自动巡检已关闭'
@@ -296,7 +294,7 @@ const resultIcon = (r?:Result) => !r ? 'clock' : r.error ? 'alert' : r.skipped ?
 const scopedResult = (r:Result) => r.model === model.value && r.effort === effort.value
 const answerId = (a:Account,r:Result) => a.account_id + '.' + r.run_id + '.' + r.time
 const planClass = (plan?:string) => { const p=(plan || '').toLowerCase(); return p.includes('pro') ? 'plan-premium' : p.includes('plus') ? 'plan-plus' : p.includes('business') || p.includes('team') ? 'plan-business' : p.includes('go') ? 'plan-go' : '' }
-const tip = shallowRef<{ anchor: HTMLElement; kind: string; icon: string; label: string; time: string; meta: string; duration_ms?: number; text?: string; id: string } | null>(null)
+const tip = shallowRef<{ anchor: HTMLElement; kind: string; icon: string; label: string; time: string; meta: string; review: string; duration_ms?: number; text?: string; id: string } | null>(null)
 function showTip(event: Event, account: Account, result: Result) {
   const anchor = event.currentTarget
   if (anchor instanceof HTMLElement) {
@@ -306,6 +304,7 @@ function showTip(event: Event, account: Account, result: Result) {
       icon: resultIcon(result),
       label: resultLabel(result),
       time: result.time,
+      review: reviewLabel(account, result),
       meta: `${result.model} / ${result.effort}`,
       duration_ms: result.duration_ms,
       text: result.error || result.answer,
@@ -411,12 +410,12 @@ async function inspectNow() {
   error.value = notice.value = ''
   try {
     const reply = await request<{
-      mode: InspectionMode; generated: boolean; verdict: 'normal' | 'degraded' | null; action?: DisableRecord
+      mode: InspectionMode; candy_review?: boolean; generated: boolean; verdict: 'normal' | 'degraded' | null; action?: DisableRecord
     }>('inspect-now', {
       account_id:a.account_id, expected_version:a.version, expected_updated_at_ms:a.updated_at_ms,
       expected_settings_version:choice.revision, confirmed:true,
     })
-    const label = inspectionModeLabel(reply.mode)
+    const label = inspectionModeLabel(reply.mode) + (reply.candy_review ? ' → 糖果复核' : '')
     const outcome = reply.verdict === 'normal' ? '巡检正常' : reply.verdict === 'degraded' ? '巡检降级'
       : reply.generated ? '已生成并归档' : '本轮无结论，请展开账号查看记录'
     const action = reply.action
@@ -500,7 +499,7 @@ onUpdated(() => {
       <section v-if="snapshot && (tab==='candy' || tab==='tibo')" :key="questionMode"
                :id="questionMode+'-panel'" role="tabpanel" :aria-labelledby="'tab-'+questionMode">
         <div class="panel-intro">
-          <p v-if="questionMode === 'tibo'">询问模型是否知道 OpenAI 的 Tibo。明确回答 <b class="mono">True</b> 即通过，回答 <b class="mono">False</b> 或其他无效答案记为答错。空回复和请求失败不计分。</p>
+          <p v-if="questionMode === 'tibo'">明确回答 <b class="mono">True</b> 即通过，回答 <b class="mono">False</b> 或其他无效答案记为答错。空回复和请求失败不计分。「测试」和「测试全部」只测 Tibo。{{ reviewRule }}</p>
           <p v-else>让模型解一道糖果题，答出 <b class="mono">21</b> 即为正确。</p>
           <details class="problem" :open="showPrompt" @toggle="showPrompt=($event.target as HTMLDetailsElement).open">
             <summary><UiIcon name="chevron-right" class="chev" />查看题目</summary>
@@ -536,7 +535,7 @@ onUpdated(() => {
                 <span class="account-test-time"><UiIcon name="clock" />最近检测
                   <time v-if="last(a)?.time" :datetime="last(a)?.time">{{ time(last(a)?.time) }}</time><span v-else>尚无记录</span>
                 </span>
-              </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span>
+              </div><div class="tags"><span class="tag">OpenAI</span><span v-if="a.plan_type" class="tag" :class="planClass(a.plan_type)">{{ a.plan_type }}</span><span v-if="a.first_inspection_pending" class="tag" :title="inspectionSchedule(a)">待首检</span><span v-if="!a.enabled" class="tag">已停用</span><span v-if="a.state.verdict==='degraded'" class="tag warn">巡检降级</span><span v-else-if="a.state.verdict==='normal'" class="tag inspection-normal">巡检正常</span><span v-else-if="a.state.verdict==='inconclusive'" class="tag">巡检无结论</span>
                 <SignOutTags v-if="signOut" :record="signOut" :clock="clock"
                   :label="signOutLabel(signOut)" :summary="disableSummary(signOut)" />
                 <span v-if="a.state.last_disable && a.enabled && a.state.verdict==='degraded' && a.state.last_disable.outcome!=='disabled'" class="tag warn" :title="disableSummary(a.state.last_disable)">上次{{ disableLabel(a.state.last_disable) }}</span></div></div>
@@ -554,7 +553,7 @@ onUpdated(() => {
                 </button>
               </div>
             </div>
-            <section v-if="expanded.includes(a.account_id)" :id="'history-'+a.account_id" class="history-panel"><div class="history-title">{{ inspectionModeLabel(questionMode) }}历史记录 <span v-if="inspectionSchedule(a)" class="meta">{{ inspectionSchedule(a) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div><div class="result-history"><div v-if="!history(a).length" class="none">暂无测试记录</div><article v-for="r in history(a)" :key="answerId(a,r)" class="history-card"><div class="history-card-head record-meta"><div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><span v-if="r.inspection" class="tag">{{ r.manual_inspection ? '手动巡检' : '自动巡检' }}</span><span v-if="r.admission_error" class="tag" :title="r.admission_error">已补测 1 次</span></div><span class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((r.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric">输入 {{ r.input_tokens ?? '—' }}</span><span class="metric">输出 {{ r.output_tokens ?? '—' }}</span><span class="metric">推理 {{ r.reasoning_tokens ?? '—' }}</span></span></div><div class="history-card-body"><div class="answer" :class="{expanded:answerExpanded.includes(answerId(a,r))}"><span class="verdict" :class="resultKind(r)"><UiIcon :name="resultIcon(r)" />{{ resultLabel(r) }}</span><button class="answer-toggle" type="button" :aria-expanded="answerExpanded.includes(answerId(a,r))" @click="answerExpanded=toggle(answerExpanded,answerId(a,r))"><UiIcon name="chevron-right" class="chev" />{{ answerExpanded.includes(answerId(a,r)) ? '收起' : '展开' }}</button><div class="answer-content" :class="r.error ? 'error' : 'markdown'"><template v-if="r.error">{{ r.error }}</template><ZMarkdown v-else :source="r.answer || ''" /></div></div></div></article></div></section>
+            <section v-if="expanded.includes(a.account_id)" :id="'history-'+a.account_id" class="history-panel"><div class="history-title">{{ inspectionModeLabel(questionMode) }}历史记录 <span v-if="inspectionSchedule(a)" class="meta">{{ inspectionSchedule(a) }}</span><span v-if="a.state.last_disable" class="meta">{{ disableSummary(a.state.last_disable) }}</span></div><div class="result-history"><div v-if="!history(a).length" class="none">暂无测试记录</div><article v-for="r in history(a)" :key="answerId(a,r)" class="history-card"><div class="history-card-head record-meta"><div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><span v-if="r.inspection" class="tag">{{ r.manual_inspection ? '手动巡检' : '自动巡检' }}</span><span v-if="r.inspection_stage && r.round_id && r.inspection" class="tag review-step" :title="reviewRule + ' 同轮编号 ' + r.round_id">{{ reviewLabel(a,r) }}</span><span v-if="r.admission_error" class="tag" :title="r.admission_error">已补测 1 次</span></div><span class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((r.duration_ms || 0)/1000).toFixed(1) }}s</span><span class="metric">输入 {{ r.input_tokens ?? '—' }}</span><span class="metric">输出 {{ r.output_tokens ?? '—' }}</span><span class="metric">推理 {{ r.reasoning_tokens ?? '—' }}</span></span></div><div class="history-card-body"><div class="answer" :class="{expanded:answerExpanded.includes(answerId(a,r))}"><span class="verdict" :class="resultKind(r)"><UiIcon :name="resultIcon(r)" />{{ resultLabel(r) }}</span><button class="answer-toggle" type="button" :aria-expanded="answerExpanded.includes(answerId(a,r))" @click="answerExpanded=toggle(answerExpanded,answerId(a,r))"><UiIcon name="chevron-right" class="chev" />{{ answerExpanded.includes(answerId(a,r)) ? '收起' : '展开' }}</button><div class="answer-content" :class="r.error ? 'error' : 'markdown'"><template v-if="r.error">{{ r.error }}</template><ZMarkdown v-else :source="r.answer || ''" /></div></div></div></article></div></section>
           </article>
         </section>
       </section>
@@ -668,13 +667,13 @@ onUpdated(() => {
         <form class="settings-form" @submit.prevent="save()">
           <section class="card settings-card"><div class="settings-card-header"><h2>自动巡检</h2><label class="switch"><input v-model="draft.enabled" type="checkbox" role="switch" aria-label="自动巡检" /><span>{{ draft.enabled ? '已开启' : '已关闭' }}</span></label></div><div class="settings-card-body settings-grid">
             <div class="field settings-span">
-              <span>检测方式（每轮只运行一种）</span>
+              <span>巡检方式</span>
               <p class="settings-note">三个页面共用巡检设置。切换页面不会改变巡检方式，修改后请保存。</p>
               <div class="mode-selector" role="radiogroup" aria-label="巡检检测方式">
                 <button v-for="opt in inspectionModeOptions" :key="opt.value" type="button" class="mode-option" :class="{active: draft.inspection_mode === opt.value}" role="radio" :aria-checked="draft.inspection_mode === opt.value" @click="draft.inspection_mode = opt.value">{{ opt.label }}</button>
               </div>
               <p class="settings-note" aria-live="polite">
-                <template v-if="draft.inspection_mode === 'tibo'">明确回答 True 即通过。回答 False、同时出现 True 和 False 或答非所问均记为答错。连续答错达到本轮上限才判降级。空回复和请求失败不判降级。</template>
+                <template v-if="draft.inspection_mode === 'tibo'">{{ reviewRule }}{{ reviewStop }}</template>
                 <template v-else-if="draft.inspection_mode === 'candy'">使用糖果题自动巡检：首次答对（输出 21）即结束本轮并标记正常，连续达到测试次数仍答错则标记降级，请求失败不判降级。</template>
                 <template v-else>使用鹈鹕绘图自动巡检：每轮按所选版本和模型生成 1 次鹈鹕 SVG/HTML 画面并归档至「鹈鹕」页面，供人工检查。鹈鹕不自动评分，也不会停用账号。</template>
               </p>
@@ -714,10 +713,14 @@ onUpdated(() => {
               <p class="settings-note">网页和管理员 API 导入的新号都能自动首检。开放时段内约每 5 秒检查一次，目标在 15 秒内开始。暂停期间加入的账号会等到开放后再测。</p>
               <p v-if="draft.inspection_mode !== 'pelican'" class="settings-note">同一轮答错会立即重试，答对即结束。手动测试不影响巡检计时。</p>
             </div>
-            <label v-if="draft.inspection_mode !== 'pelican'" class="field">
+            <div v-if="draft.inspection_mode === 'tibo'" class="field">
+              <span>每账号每轮上限（固定）</span>
+              <strong>Tibo 3 次 → 糖果复核 3 次</strong>
+              <p class="settings-note">两阶段共用模型、推理强度和客户端 Key。历史分开记录，可按同轮编号核对。</p>
+            </div>
+            <label v-else-if="draft.inspection_mode === 'candy'" class="field">
               <span>每账号每轮最多测试次数</span>
-              <input v-model.number="inspectionLimit" type="number" min="1" :max="draft.inspection_mode === 'tibo' ? 3 : 10" required aria-label="每账号每轮最多测试次数" />
-              <span v-if="draft.inspection_mode === 'tibo'" class="settings-note">Tibo 每轮最多 3 次，包含首次检测。</span>
+              <input v-model.number="draft.max_tests_per_account" type="number" min="1" max="10" required aria-label="每账号每轮最多测试次数" />
             </label>
             <label v-else class="field"><span>鹈鹕测试版本</span><span class="native-select"><select v-model="draft.pelican_variant" aria-label="巡检鹈鹕版本"><option v-for="v in snapshot.pelican_variants" :key="v.id" :value="v.id">{{ v.label }}</option></select></span></label>
             <label class="field"><span>账户分组</span><span class="native-select"><select v-model="draft.group_id" aria-label="巡检账户分组"><option v-for="g in groupOptions" :key="g.value" :value="g.value">{{ g.label }}</option></select></span></label>
@@ -744,6 +747,7 @@ onUpdated(() => {
           <h2 id="inspect-heading">立即巡检 · {{ inspectionModeLabel(chosen.settings.inspection_mode) }}</h2>
           <strong>{{ accountIdentity(chosen.account,masked).label }}</strong>
           <p>按已保存的设置执行一轮，跳过时间和参与限制。结束后重新计算下次巡检时间，不更改自动巡检开关。</p>
+          <p v-if="chosen.settings.inspection_mode === 'tibo'">{{ reviewRule }}{{ reviewStop }}</p>
           <p v-if="chosen.settings.inspection_mode === 'pelican'">本轮只生成并归档图像，不会停用账号。</p>
           <p v-else-if="chosen.settings.disable_on_degraded" class="detail-warning">确认降级后将停用此账号，即使它是最后一个可用账号。<template v-if="chosen.settings.sign_out_on_degraded">停用成功后还会请求登出该 OAuth 账号的全部设备，包括当前设备，可能需要重新授权。</template></p>
           <p v-else>本轮只记录结果，不会停用账号。</p>
@@ -762,6 +766,7 @@ onUpdated(() => {
             <time :datetime="tip.time">{{ time(tip.time) }} 北京时间</time>
           </div>
           <div class="result-preview-meta"><strong>{{ tip.meta }}</strong><span>耗时 {{ ((tip.duration_ms || 0)/1000).toFixed(1) }} 秒</span></div>
+          <div v-if="tip.review" class="result-preview-meta">{{ tip.review }}</div>
           <p v-if="tip.text" class="result-preview-text">{{ tip.text }}</p>
         </div>
       </ZPopover>

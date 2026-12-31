@@ -1,7 +1,7 @@
 // Run with Node 24: node --test frontend/tests/runFeedback.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accuracy, questionResults, batchSummary, questionOutcome, newRunId, recordOutcome } from '../src/runFeedback.ts'
+import { accuracy, reviewLabel, questionResults, batchSummary, questionOutcome, newRunId, recordOutcome } from '../src/runFeedback.ts'
 
 test('use the native implementation when possible', () => {
   assert.equal(newRunId({ randomUUID: () => 'native' }), 'native')
@@ -60,4 +60,25 @@ test('Tibo and candy have independent marks and scores even when run IDs match',
   assert.deepEqual(accuracy(questionResults(account, 'candy'), 'm', 'low'),
     { correct: 1, total: 1, label: '100%' })
   assert.equal(accuracy(account.tibo_results, 'm', 'medium').label, '—')
+})
+
+test('review labels only link attempts from the same Tibo round', () => {
+  const miss = { inspection: true, round_id: '12345678-A', inspection_stage: 'tibo', stage_attempt: 3, inspection_step: 'review' }
+  const review = { ...miss, inspection_stage: 'candy_review', stage_attempt: 1, inspection_step: 'retry' }
+  const account = { state: { results: [{ ...review, round_id: '12345678-B', inspection_step: 'degraded' }, review] } }
+  assert.equal(reviewLabel(account, miss), 'Tibo 初检 3/3 · 转糖果复核 · #12345678')
+  assert.equal(reviewLabel(account, review), '糖果复核 1/3 · 答错重试 · #12345678')
+  for (const [step, text] of [['normal','糖果复核通过'], ['inconclusive','糖果复核无结论'], ['degraded','糖果也全错，确认降级']]) {
+    const end = { ...review, stage_attempt: 3, inspection_step: step }
+    account.state.results[2] = end
+    assert.equal(reviewLabel(account, miss), 'Tibo 初检 3/3 · ' + text + ' · #12345678')
+    assert.match(reviewLabel(account, end), /糖果复核 3\/3 .*#12345678/)
+  }
+})
+
+test('legacy history, ordinary tests and standalone candy have no review marker', () => {
+  const account = { state: {} }
+  for (const row of [{}, { inspection: true }, { round_id: 'old' }, { inspection: false, inspection_stage: 'tibo' }]) {
+    assert.equal(reviewLabel(account, row), '')
+  }
 })

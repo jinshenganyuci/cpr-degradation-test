@@ -24,8 +24,10 @@ const RECONCILE_MAX_RESIDENT: Duration = Duration::from_secs(1200);
 const PELICAN_ACCEPT_MIN_BUDGET: Duration = Duration::from_secs(660);
 mod inspection;
 mod question;
+mod round;
 use inspection::Trigger;
 use question::{Question, TIBO_PROMPT};
+use round::{Attempt, Decision, Stage};
 
 pub(crate) struct PelicanJob {
     account_id: String,
@@ -1381,10 +1383,17 @@ async fn run_inspection(
             "巡检设置或时段已变化",
         ));
     }
+    // 双阶段巡检期间不展示旧结论。保留答题历史、停用记录和登出计时。
+    if mode == "tibo"
+        && let Some(state) = saved.as_object_mut()
+    {
+        state.remove("verdict");
+    }
     cadence.schedule(&mut saved, id, Utc::now().timestamp_millis());
     put(host, &account_key(id), revision, saved).await?;
     // 只处理本轮已保存的判定，普通测试和旧记录不触发停用。
     let mut generated = false;
+    let mut reviewed = false;
     let round_verdict = match mode {
         "pelican" => {
             let variant_id = config["pelican_variant"].as_str().unwrap_or("original");
@@ -1408,30 +1417,38 @@ async fn run_inspection(
             None
         }
         _ => {
-            let question = if mode == "tibo" {
-                Question::Tibo
-            } else {
-                Question::Candy
-            };
-            let key = question.history_key(id);
-            let max = question.attempts(config["max_tests_per_account"].as_u64().unwrap_or(3));
-            let mut verdict = None;
-            for n in 0..max {
+            let mut attempt = Attempt::first(
+                mode == "tibo",
+                config["max_tests_per_account"].as_u64().unwrap_or(3),
+            );
+            let round_id = fresh_prompt_cache_key();
+            loop {
+                // 两个阶段共享账号锁和设置快照。切换题目前再核对身份、参与状态和分组。
+                if attempt.stage == Stage::CandyReview
+                    && attempt.number == 1
+                    && still_current(host, id, &a, &config, true, trigger)
+                        .await
+                        .is_err()
+                {
+                    break None;
+                }
                 let (_, current) = get(host, "settings").await?;
                 if settings(current) != config || !trigger.allowed_now(&config).await {
-                    // 设置或开放时段在重试期间变化，仍要从本轮结束时计时。
-                    break;
+                    break None;
                 }
-                let (mut r, retryable) = execute(
-                    host,
-                    id,
-                    question,
-                    &config,
-                    &format!("inspection.{}.{}", Utc::now().timestamp_millis(), n),
-                    true,
-                )
-                .await;
-                if trigger == Trigger::First && n == 0 && retryable {
+                let question = attempt.question();
+                reviewed |= attempt.stage == Stage::CandyReview;
+                let run_id = format!(
+                    "inspection.{round_id}.{:?}.{}",
+                    attempt.stage, attempt.number
+                );
+                let (mut r, retryable) = execute(host, id, question, &config, &run_id, true).await;
+                // 仅独立糖果首检保留未发出请求的补测。Tibo 任一阶段报错立即终止。
+                if trigger == Trigger::First
+                    && attempt.stage == Stage::Candy
+                    && attempt.number == 1
+                    && retryable
+                {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     if still_current(host, id, &a, &config, true, trigger)
                         .await
@@ -1447,25 +1464,35 @@ async fn run_inspection(
                     }
                 }
                 r["manual_inspection"] = json!(trigger.manual());
-                let pass = r["status"] == "completed" && r["ok"] == true;
-                let graded = r["status"] == "completed";
-                if pass {
-                    verdict = Some("normal");
-                } else if graded && n + 1 == max {
-                    verdict = Some("degraded");
+                let grade = if r["status"] == "completed" {
+                    r["ok"].as_bool()
+                } else {
+                    None
+                };
+                let decision = attempt.decide(grade);
+                if mode == "tibo" {
+                    r["round_id"] = json!(round_id);
+                    r["inspection_stage"] = json!(attempt.stage);
+                    r["stage_attempt"] = json!(attempt.number);
+                    r["inspection_step"] = json!(decision.history_label());
                 }
-                save_result(host, &key, r, verdict).await?;
-                if pass || !graded {
-                    break;
+                save_result(host, &question.history_key(id), r, decision.verdict()).await?;
+                match decision {
+                    Decision::Next(next) => attempt = next,
+                    terminal => break terminal.verdict(),
                 }
             }
-            verdict
         }
     };
     let finished_at = Utc::now().timestamp_millis();
     let mut reply = json!({"verdict":round_verdict, "generated":generated, "mode":mode});
+    if reviewed {
+        reply["candy_review"] = json!(true);
+    }
     if !should_disable(&config, round_verdict, trigger) {
-        save_inspection(host, id, cadence, finished_at, round_verdict, None).await?;
+        // 保留上次处置记录，但不把老结论显示为本次结果。
+        let status = round_verdict.or((mode == "tibo").then_some("inconclusive"));
+        save_inspection(host, id, cadence, finished_at, status, None).await?;
         return Ok(reply);
     }
     // 所有账号操作均在 CAS 重试循环以外，仅处理当前已落库的判定。
