@@ -1,6 +1,6 @@
-//! 糖果、鹈鹕与音频快检降智测试、历史与自动巡检，复用宿主账号、执行租约、代理和用量链
+//! Tibo 检测、糖果题和鹈鹕降智测试、历史与自动巡检，复用宿主账号、执行租约、代理和用量链
 use crate::{
-    RunKind, Running, audio, cadence, devices, pelican,
+    RunKind, Running, cadence, devices, pelican,
     review::{SkipReason, check_target, in_group},
     scheduling,
     state::*,
@@ -23,7 +23,9 @@ const MAX_CONCURRENT_PELICANS: usize = 6;
 const RECONCILE_MAX_RESIDENT: Duration = Duration::from_secs(1200);
 const PELICAN_ACCEPT_MIN_BUDGET: Duration = Duration::from_secs(660);
 mod inspection;
+mod question;
 use inspection::Trigger;
+use question::{Question, TIBO_PROMPT};
 
 pub(crate) struct PelicanJob {
     account_id: String,
@@ -68,7 +70,7 @@ pub fn registration() -> ManagementRegistration {
         ("POST", "pelican-run"),
         ("POST", "pelican-page"),
         ("POST", "pelican-clear"),
-        ("POST", "audio-run"),
+        ("POST", "tibo-run"),
         ("POST", "settings"),
         ("POST", "account"),
         ("POST", "scheduling"),
@@ -99,7 +101,7 @@ pub fn registration() -> ManagementRegistration {
         pages: vec![ManagementPage {
             id: "degradation-test".into(),
             title: "降智测试".into(),
-            description: Some("糖果/鹈鹕/音频快检测试与自动巡检".into()),
+            description: Some("Tibo 检测、糖果题和鹈鹕测试与自动巡检".into()),
             entry: "web/index.html".into(),
             icon: None,
         }],
@@ -224,9 +226,7 @@ fn record_id_text<'a>(v: &'a Value, k: &str) -> Result<&'a str, PluginFault> {
 }
 
 fn validate_effort(v: &Value) -> Result<(), PluginFault> {
-    if !["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-        .contains(&v["effort"].as_str().unwrap_or(""))
-    {
+    if !valid_effort(v) {
         return Err(fault("推理强度无效"));
     }
     Ok(())
@@ -244,13 +244,11 @@ async fn effective_inspection_window(config: &Value) -> InspectionWindow {
 fn validate_settings(v: &Value) -> Result<(), PluginFault> {
     text(v, "client_key_id")?;
     let mode = v["inspection_mode"].as_str().unwrap_or("candy");
-    if !matches!(mode, "candy" | "pelican" | "audio") {
+    if !matches!(mode, "tibo" | "candy" | "pelican") {
         return Err(fault("检测方式无效"));
     }
-    if mode != "audio" {
-        text(v, "model")?;
-        validate_effort(v)?;
-    }
+    text(v, "model")?;
+    validate_effort(v)?;
     if !v["sign_out_on_degraded"].is_boolean()
         || (v["sign_out_on_degraded"] == true && v["disable_on_degraded"] != true)
     {
@@ -297,12 +295,16 @@ async fn route(
                 let id = a["account_id"].as_str().unwrap().to_owned();
                 let (v, state) = get(host, &account_key(&id)).await?;
                 let (_, pl_state) = get(host, &pelican_key(&id)).await?;
-                let (_, audio_state) = get(host, &audio_key(&id)).await?;
+                let (_, tibo) = get(host, &tibo_key(&id)).await?;
                 let cadence = cadence::Cadence::for_account(&a, &settings);
-                if let Some(due) = cadence
-                    .scheduled(&state)
-                    .or_else(|| cadence.legacy_due(&id, &state, &pl_state, &audio_state))
-                {
+                let due = match cadence.scheduled(&state) {
+                    Some(at) => Some(at),
+                    None => {
+                        let (_, legacy) = get(host, &legacy_probe_key(&id)).await?;
+                        cadence.legacy_due(&id, &state, &pl_state, &legacy)
+                    }
+                };
+                if let Some(due) = due {
                     a["next_inspection_at_ms"] = json!(window.next_allowed(due.max(now)));
                 } else if settings["enabled"] == true
                     && in_scope(&a, &settings)
@@ -316,17 +318,12 @@ async fn route(
                 a["state"] = state;
                 a["version"] = json!(v);
                 a["pelicans"] = json!(pl_state["results"].as_array().cloned().unwrap_or_default());
-                a["audios"] = json!(
-                    audio_state["results"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                );
+                a["tibo_results"] = tibo.get("results").cloned().unwrap_or_else(|| json!([]));
                 let active = running.lock().unwrap().get(&id).copied();
                 a["running"] = json!(active == Some(RunKind::Candy));
                 a["scheduling"] = json!(active == Some(RunKind::Scheduling));
                 a["pelican_running"] = json!(active == Some(RunKind::Pelican));
-                a["audio_running"] = json!(active == Some(RunKind::Audio));
+                a["tibo_running"] = json!(active == Some(RunKind::Tibo));
                 list.push(a);
             }
             Ok(json!({
@@ -337,8 +334,7 @@ async fn route(
                 "settings_version": version,
                 "prompt": PROMPT,
                 "pelican_variants": pelican::variants_json(),
-                "audio_model": audio::MODEL,
-                "audio_sample_id": audio::SAMPLE_ID,
+                "tibo_prompt": TIBO_PROMPT,
             }))
         }
         ("GET", "relay-hours") => crate::relay::request(None).await,
@@ -428,7 +424,12 @@ async fn route(
             let v = put(host, &account_key(id), version, state).await?;
             Ok(json!({"version":v}))
         }
-        ("POST", "run") => {
+        ("POST", path @ ("run" | "tibo-run")) => {
+            let question = if path == "tibo-run" {
+                Question::Tibo
+            } else {
+                Question::Candy
+            };
             let mut config = settings(body.clone());
             config["enabled"] = json!(false);
             config["max_tests_per_account"] = json!(1);
@@ -447,18 +448,19 @@ async fn route(
             if a["enabled"] != true {
                 return Err(fault("账号已停用，请先打开「启用」开关"));
             }
-            let _guard = acquire(running, id, RunKind::Candy)?;
+            let _guard = acquire(running, id, question.kind())?;
+            let history_key = question.history_key(id);
             for n in 0..runs {
                 let rid = format!("{run_id}.{n}");
-                let (_, saved) = get(host, &account_key(id)).await?;
+                let (_, saved) = get(host, &history_key).await?;
                 if saved["results"]
                     .as_array()
                     .is_some_and(|h| h.iter().any(|r| r["run_id"] == rid))
                 {
                     continue;
                 }
-                let (r, _) = execute(host, id, &config, &rid, false).await;
-                save_result(host, id, r, None).await?;
+                let (r, _) = execute(host, id, question, &config, &rid, false).await;
+                save_result(host, &history_key, r, None).await?;
             }
             Ok(json!({"completed":true}))
         }
@@ -545,31 +547,6 @@ async fn route(
             }
             Ok(json!({"cleared": true, "accounts": cleared_accounts}))
         }
-        ("POST", "audio-run") => {
-            let client_key_id = text(&body, "client_key_id")?;
-            let id = text(&body, "account_id")?;
-            let run_id = text(&body, "run_id")?;
-            let a = accounts(host)
-                .await?
-                .into_iter()
-                .find(|a| a["account_id"] == id)
-                .ok_or_else(|| fault("账号不存在"))?;
-            if a["enabled"] != true {
-                return Err(fault("账号已停用，请先打开「启用」开关"));
-            }
-            let _guard = acquire(running, id, RunKind::Audio)?;
-            let (_, saved) = get(host, &audio_key(id)).await?;
-            if let Some(existing) = saved["results"]
-                .as_array()
-                .and_then(|h| h.iter().find(|r| r["run_id"] == run_id))
-            {
-                return Ok(json!({"completed": true, "record": existing}));
-            }
-            // 手动快检只保存本次记录，不覆盖自动巡检判定。
-            let (summary, _) = execute_audio(host, id, client_key_id, run_id, false).await;
-            save_audio_result(host, id, summary.clone(), None).await?;
-            Ok(json!({"completed": true, "record": summary}))
-        }
         ("POST", "import") => {
             let available = accounts(host).await?;
             let entries = body["accounts"]
@@ -634,7 +611,7 @@ fn acquire(running: Running, id: &str, kind: RunKind) -> Result<Guard, PluginFau
         let label = match existing {
             RunKind::Candy => "糖果测试",
             RunKind::Pelican => "鹈鹕测试",
-            RunKind::Audio => "音频快检",
+            RunKind::Tibo => "Tibo 检测",
             RunKind::Scheduling => "账号启停",
         };
         return Err(PluginFault::new(
@@ -875,6 +852,7 @@ async fn call_model(
 async fn execute(
     host: &HostClient,
     id: &str,
+    question: Question,
     config: &Value,
     run_id: &str,
     inspection: bool,
@@ -888,7 +866,7 @@ async fn execute(
         config["client_key_id"].as_str().unwrap_or(""),
         config["model"].as_str().unwrap_or(""),
         config["effort"].as_str().unwrap_or(""),
-        PROMPT,
+        question.prompt(),
     )
     .await
     {
@@ -902,9 +880,9 @@ async fn execute(
             if let Some(v) = out.reasoning_tokens {
                 result["reasoning_tokens"] = v;
             }
-            if out.completed && !out.answer.trim().is_empty() {
+            if let Some(correct) = question.grade(out.completed, &out.answer) {
                 result["status"] = json!("completed");
-                result["ok"] = json!(has_standalone_21(&out.answer));
+                result["ok"] = json!(correct);
                 result["answer"] = json!(out.answer.chars().take(4000).collect::<String>());
             } else {
                 result["error"] = json!("模型未返回完整回答");
@@ -978,218 +956,6 @@ async fn execute_pelican(
     (result, html)
 }
 
-struct AudioOutput {
-    request_id: String,
-    completed: bool,
-    input_tokens: Option<Value>,
-    output_tokens: Option<Value>,
-    reasoning_tokens: Option<Value>,
-}
-
-async fn read_audio_stream(
-    host: &HostClient,
-    stream_id: &str,
-    parser: &mut audio::AudioStreamParser,
-) -> Result<(), PluginFault> {
-    loop {
-        let read_reply = host
-            .call(
-                MODEL_STREAM_READ,
-                serde_json::to_value(ModelStreamReadRequest {
-                    stream: stream_id.into(),
-                    maximum_bytes: MODEL_STREAM_READ_BYTES,
-                })
-                .map_err(|_| fault("音频快检请求编码失败"))?,
-                Vec::new(),
-            )
-            .await
-            .map_err(SessionError::into_plugin_fault)?;
-        let meta: ModelStreamReadResult =
-            serde_json::from_value(read_reply.result).map_err(|_| fault("模型响应格式无效"))?;
-        if !read_reply.payload.is_empty() {
-            let batch = ModelEventBatch::decode(&read_reply.payload)
-                .map_err(|_| fault("模型响应格式无效"))?;
-            for event in batch.events {
-                for fact in event.facts {
-                    if let CanonicalEvent::Usage { usage } = fact {
-                        parser.input_tokens = Some(json!(usage.input_tokens));
-                        parser.output_tokens = Some(json!(usage.output_tokens));
-                        parser.reasoning_tokens = Some(json!(usage.reasoning_tokens));
-                    }
-                }
-                if let Some(w) = event.wire {
-                    if w.protocol != "openai" {
-                        return Err(fault("模型协议无效"));
-                    }
-                    if !parser.completed {
-                        parser.wire(w.payload)?;
-                    }
-                }
-            }
-        }
-        if meta.end {
-            return Ok(());
-        }
-    }
-}
-
-async fn call_audio_model(
-    host: &HostClient,
-    id: &str,
-    client_key_id: &str,
-) -> Result<AudioOutput, Result<PluginFault, &'static str>> {
-    let request = ModelExecuteRequest {
-        client_key_id: Some(client_key_id.into()),
-        model: audio::MODEL.into(),
-        protocol: "openai".into(),
-        operation: ModelOperation::Generate,
-        provider: Some("openai".into()),
-        account_id: Some(id.into()),
-        previous_response_id: None,
-    };
-    let prompt_cache_key = fresh_prompt_cache_key();
-    let body = audio::request_body(&prompt_cache_key);
-    let mut open_stream: Option<String> = None;
-    let execution = async {
-        let reply = host
-            .call(
-                MODEL_EXECUTE_STREAM,
-                serde_json::to_value(request).map_err(|_| fault("音频快检请求编码失败"))?,
-                serde_json::to_vec(&body).map_err(|_| fault("音频快检请求编码失败"))?,
-            )
-            .await
-            .map_err(SessionError::into_plugin_fault)?;
-        let opened: ModelStreamResult =
-            serde_json::from_value(reply.result).map_err(|_| fault("模型响应格式无效"))?;
-        open_stream = Some(opened.stream.clone());
-        let mut parser = audio::AudioStreamParser::default();
-        read_audio_stream(host, &opened.stream, &mut parser).await?;
-        open_stream = None;
-        Ok::<AudioOutput, PluginFault>(AudioOutput {
-            request_id: opened.request_id,
-            completed: parser.completed,
-            input_tokens: parser.input_tokens,
-            output_tokens: parser.output_tokens,
-            reasoning_tokens: parser.reasoning_tokens,
-        })
-    };
-    let outcome = tokio::time::timeout(Duration::from_secs(120), execution).await;
-    if let Some(stream_id) = open_stream {
-        close_model_stream(host, stream_id).await;
-    }
-    match outcome {
-        Ok(Ok(out)) => Ok(out),
-        Ok(Err(e)) => Err(Ok(e)),
-        Err(_) => Err(Err("测试超时")),
-    }
-}
-
-async fn execute_audio(
-    host: &HostClient,
-    id: &str,
-    client_key_id: &str,
-    run_id: &str,
-    inspection: bool,
-) -> (Value, Option<&'static str>) {
-    let started = Instant::now();
-    let mut result = json!({
-        "run_id": run_id,
-        "time": Utc::now().to_rfc3339(),
-        "model": audio::MODEL,
-        "effort": audio::EFFORT,
-        "sample_id": audio::SAMPLE_ID,
-        "status": "failed",
-        "ok": false,
-        "audio_result": "inconclusive",
-        "inspection": inspection
-    });
-    let mut verdict: Option<&'static str> = None;
-    match call_audio_model(host, id, client_key_id).await {
-        Ok(out) => {
-            if !out.request_id.is_empty() {
-                result["request_id"] = json!(out.request_id);
-            }
-            if let Some(v) = out.input_tokens {
-                result["input_tokens"] = v;
-            }
-            if let Some(v) = out.output_tokens {
-                result["output_tokens"] = v;
-            }
-            if let Some(v) = out.reasoning_tokens {
-                result["reasoning_tokens"] = v;
-            }
-            if out.completed {
-                result["status"] = json!("completed");
-                result["ok"] = json!(true);
-                result["audio_result"] = json!("accepted");
-                result["message"] = json!("音频已接受");
-                verdict = Some("normal");
-            } else {
-                result["error"] = json!("音频快检无法判断，未获得完整的能力判定依据");
-            }
-        }
-        Err(Ok(e)) => {
-            if audio::is_unsupported_fault(&e) {
-                result["status"] = json!("completed");
-                result["ok"] = json!(false);
-                result["audio_result"] = json!("unsupported");
-                result["message"] = json!("上游明确拒绝音频输入（400 · invalid_value · input）");
-                verdict = Some("degraded");
-            } else {
-                result["error"] = json!(safe_fault_error(&e));
-            }
-        }
-        Err(Err(msg)) => {
-            result["error"] = json!(msg);
-        }
-    }
-    result["duration_ms"] = json!(started.elapsed().as_millis() as u64);
-    (result, verdict)
-}
-
-async fn save_audio_result(
-    host: &HostClient,
-    id: &str,
-    summary: Value,
-    verdict: Option<&str>,
-) -> Result<(), PluginFault> {
-    let mut saved_audio = false;
-    for _ in 0..5 {
-        let (v, mut saved) = get(host, &audio_key(id)).await?;
-        merge_history(&mut saved, std::slice::from_ref(&summary));
-        match put(host, &audio_key(id), v, saved).await {
-            Ok(_) => {
-                saved_audio = true;
-                break;
-            }
-            Err(e) if e.code == ErrorCode::Conflict => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    if !saved_audio {
-        return Err(PluginFault::new(
-            ErrorCode::Conflict,
-            "音频快检结果保存冲突，请刷新查看记录",
-        ));
-    }
-    if let Some(verdict) = verdict {
-        for _ in 0..5 {
-            let (v, mut saved) = get(host, &account_key(id)).await?;
-            saved["verdict"] = json!(verdict);
-            match put(host, &account_key(id), v, saved).await {
-                Ok(_) => return Ok(()),
-                Err(e) if e.code == ErrorCode::Conflict => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        return Err(PluginFault::new(
-            ErrorCode::Conflict,
-            "账号状态保存冲突，请刷新查看记录",
-        ));
-    }
-    Ok(())
-}
-
 fn is_session_restriction_fault(fault: &PluginFault) -> bool {
     let msg = fault.message.to_ascii_lowercase();
     if msg.contains("session restrictions") || msg.contains("migration is disabled") {
@@ -1236,18 +1002,18 @@ fn safe_error(code: ErrorCode) -> &'static str {
 
 async fn save_result(
     host: &HostClient,
-    id: &str,
+    key: &str,
     result: Value,
     verdict: Option<&str>,
 ) -> Result<(), PluginFault> {
     // CAS 冲突只重试状态合并，绝不重复模型请求
     for _ in 0..5 {
-        let (v, mut saved) = get(host, &account_key(id)).await?;
+        let (v, mut saved) = get(host, key).await?;
         merge_history(&mut saved, std::slice::from_ref(&result));
         if let Some(v) = verdict {
             saved["verdict"] = json!(v);
         }
-        match put(host, &account_key(id), v, saved).await {
+        match put(host, key, v, saved).await {
             Ok(_) => return Ok(()),
             Err(e) if e.code == ErrorCode::Conflict => continue,
             Err(e) => return Err(e),
@@ -1425,7 +1191,7 @@ fn needs_confirmation(current: &Value, next: &Value) -> bool {
 fn should_disable(config: &Value, verdict: Option<&str>, trigger: Trigger) -> bool {
     (trigger.manual() || config["enabled"] == true)
         && config["disable_on_degraded"] == true
-        && matches!(config["inspection_mode"].as_str(), Some("candy" | "audio"))
+        && matches!(config["inspection_mode"].as_str(), Some("candy" | "tibo"))
         && verdict == Some("degraded")
 }
 
@@ -1500,11 +1266,15 @@ async fn save_inspection(
     id: &str,
     cadence: cadence::Cadence,
     finished_at: i64,
+    verdict: Option<&str>,
     action: Option<&Value>,
 ) -> Result<(), PluginFault> {
     for _ in 0..5 {
         let (v, mut saved) = get(host, &account_key(id)).await?;
         cadence.schedule(&mut saved, id, finished_at);
+        if let Some(verdict) = verdict {
+            saved["verdict"] = json!(verdict);
+        }
         if let Some(action) = action {
             saved["last_disable"] = action.clone();
         }
@@ -1616,20 +1386,6 @@ async fn run_inspection(
     // 只处理本轮已保存的判定，普通测试和旧记录不触发停用。
     let mut generated = false;
     let round_verdict = match mode {
-        "audio" => {
-            let run_id = format!("inspection.audio.{}", Utc::now().timestamp_millis());
-            let (mut summary, verdict) = execute_audio(
-                host,
-                id,
-                config["client_key_id"].as_str().unwrap_or(""),
-                &run_id,
-                true,
-            )
-            .await;
-            summary["manual_inspection"] = json!(trigger.manual());
-            save_audio_result(host, id, summary, verdict).await?;
-            verdict
-        }
         "pelican" => {
             let variant_id = config["pelican_variant"].as_str().unwrap_or("original");
             let variant =
@@ -1652,7 +1408,13 @@ async fn run_inspection(
             None
         }
         _ => {
-            let max = config["max_tests_per_account"].as_u64().unwrap_or(3);
+            let question = if mode == "tibo" {
+                Question::Tibo
+            } else {
+                Question::Candy
+            };
+            let key = question.history_key(id);
+            let max = question.attempts(config["max_tests_per_account"].as_u64().unwrap_or(3));
             let mut verdict = None;
             for n in 0..max {
                 let (_, current) = get(host, "settings").await?;
@@ -1663,6 +1425,7 @@ async fn run_inspection(
                 let (mut r, retryable) = execute(
                     host,
                     id,
+                    question,
                     &config,
                     &format!("inspection.{}.{}", Utc::now().timestamp_millis(), n),
                     true,
@@ -1676,7 +1439,8 @@ async fn run_inspection(
                         && trigger.allowed_now(&config).await
                     {
                         let run_id = format!("inspection.{}.retry", Utc::now().timestamp_millis());
-                        let (mut retry, _) = execute(host, id, &config, &run_id, true).await;
+                        let (mut retry, _) =
+                            execute(host, id, question, &config, &run_id, true).await;
                         retry["attempts"] = json!(2);
                         retry["admission_error"] = r["error"].take();
                         r = retry;
@@ -1690,7 +1454,7 @@ async fn run_inspection(
                 } else if graded && n + 1 == max {
                     verdict = Some("degraded");
                 }
-                save_result(host, id, r, verdict).await?;
+                save_result(host, &key, r, verdict).await?;
                 if pass || !graded {
                     break;
                 }
@@ -1701,7 +1465,7 @@ async fn run_inspection(
     let finished_at = Utc::now().timestamp_millis();
     let mut reply = json!({"verdict":round_verdict, "generated":generated, "mode":mode});
     if !should_disable(&config, round_verdict, trigger) {
-        save_inspection(host, id, cadence, finished_at, None).await?;
+        save_inspection(host, id, cadence, finished_at, round_verdict, None).await?;
         return Ok(reply);
     }
     // 所有账号操作均在 CAS 重试循环以外，仅处理当前已落库的判定。
@@ -1718,7 +1482,7 @@ async fn run_inspection(
     if let Some(status) = sign_out {
         action["sign_out"] = json!(status);
     }
-    save_inspection(host, id, cadence, finished_at, Some(&action)).await?;
+    save_inspection(host, id, cadence, finished_at, round_verdict, Some(&action)).await?;
     if sign_out == Some(devices::Outcome::Pending) {
         let result = devices::sign_out_all(
             host,
@@ -1746,7 +1510,7 @@ mod tests {
         let now = "2026-12-30T09:15:13+00:00"
             .parse::<chrono::DateTime<Utc>>()
             .unwrap();
-        for mode in ["candy", "audio"] {
+        for mode in ["candy", "tibo"] {
             let action = json!({"time":time,"outcome":"disabled","mode":mode,"sign_out":"pending"});
             let saved = device_record(&action, Ok(Requested), now);
             assert_eq!(saved["sign_out_requested_at"], now.to_rfc3339());
@@ -1863,7 +1627,7 @@ mod tests {
     #[test]
     fn only_confirmed_degradation_in_an_enabled_scored_mode_disables() {
         let mut config = settings(json!({"enabled": true}));
-        for mode in ["candy", "audio", "pelican"] {
+        for mode in ["candy", "tibo", "pelican"] {
             config["inspection_mode"] = json!(mode);
             assert_eq!(
                 should_disable(&config, Some("degraded"), Trigger::Scheduled),
@@ -1943,14 +1707,14 @@ mod tests {
         }
     }
     #[test]
-    fn running_lock_is_mutually_exclusive_across_candy_pelican_and_audio() {
+    fn running_lock_is_mutually_exclusive_across_candy_pelican_and_tibo() {
         let running: Running = Default::default();
         let guard = acquire(running.clone(), "acct-1", RunKind::Pelican).unwrap();
         assert!(acquire(running.clone(), "acct-1", RunKind::Scheduling).is_err());
         assert!(acquire(running.clone(), "acct-1", RunKind::Candy).is_err());
-        assert!(acquire(running.clone(), "acct-1", RunKind::Audio).is_err());
+        assert!(acquire(running.clone(), "acct-1", RunKind::Tibo).is_err());
         drop(guard);
-        let guard = acquire(running.clone(), "acct-1", RunKind::Audio).unwrap();
+        let guard = acquire(running.clone(), "acct-1", RunKind::Tibo).unwrap();
         assert!(acquire(running.clone(), "acct-1", RunKind::Candy).is_err());
         assert!(acquire(running.clone(), "acct-1", RunKind::Pelican).is_err());
         drop(guard);
@@ -1958,7 +1722,7 @@ mod tests {
     }
     #[test]
     fn settings_validation_supports_all_three_inspection_modes() {
-        for mode in ["candy", "pelican", "audio"] {
+        for mode in ["candy", "pelican", "tibo"] {
             let s = settings(json!({
                 "client_key_id": "key-1",
                 "inspection_mode": mode,
@@ -1966,12 +1730,16 @@ mod tests {
             }));
             assert!(validate_settings(&s).is_ok(), "mode={mode}");
         }
-        let audio_without_model = settings(json!({
+        let migrated = settings(json!({
             "client_key_id": "key-1",
             "inspection_mode": "audio",
-            "model": ""
+            "model": "", "effort": ""
         }));
-        assert!(validate_settings(&audio_without_model).is_ok());
+        assert_eq!(migrated["inspection_mode"], "tibo");
+        assert!(validate_settings(&migrated).is_ok());
+        let missing =
+            settings(json!({"client_key_id":"key-1","inspection_mode":"tibo","model":""}));
+        assert!(validate_settings(&missing).is_err());
 
         let invalid_mode = settings(json!({
             "client_key_id": "key-1",

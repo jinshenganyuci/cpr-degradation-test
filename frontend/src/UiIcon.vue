@@ -20,7 +20,6 @@ const paths:Record<string,string[]>={
  'save':['M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2','M17 21v-8H7v8','M7 3v5h8'],
  'x':['M18 6 6 18','m6 6 12 12'],
  'trash':['M3 6h18','M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6','M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'],
- 'audio':['M11 5 6 9H2v6h4l5 4z','M15.5 8.5a5 5 0 0 1 0 7','M19.1 5a10 10 0 0 1 0 14']
 }
 </script>
 <template><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path v-for="(path,i) in paths[name] || paths.clock" :key="i" :d="path" /></svg></template>

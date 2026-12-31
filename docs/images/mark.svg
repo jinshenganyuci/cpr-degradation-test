@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" width="112" height="112" role="img" aria-labelledby="title">
-  <title id="title">糖果与音频波形</title>
+  <title id="title">糖果与检测标记</title>
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
       <stop stop-color="#18364a"/>
@@ -16,7 +16,7 @@
     <path d="M30 50 15 40Q10 38 11 44L14 56 11 68Q10 74 15 72L30 62Q28 56 30 50Z" transform="rotate(180 56 56)"/>
     <circle cx="56" cy="56" r="23"/>
   </g>
-  <path d="M42 56h4m3-5v10m7-17v24m7-19v14m4-7h3" stroke="#0e3349" fill="none" stroke-width="4" stroke-linecap="round"/>
+  <path d="M45 56l8 8 15-17" stroke="#0e3349" fill="none" stroke-width="4" stroke-linecap="round"/>
   <path d="m29 20 2 7 7 2-7 2-2 7-2-7-7-2 7-2Z" fill="#ffcc79"/>
   <circle cx="85" cy="83" r="3" fill="#ffcc79"/>
 </svg>

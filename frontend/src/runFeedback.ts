@@ -1,3 +1,17 @@
+import type { Account, QuestionMode, Result } from './api'
+
+export function questionResults(account: Account, mode: QuestionMode): Result[] {
+  return (mode === 'tibo' ? account.tibo_results : account.state.results) ?? []
+}
+
+export function accuracy(records: Result[], model: string, effort: string) {
+  const graded = records.filter(r => r.model === model && r.effort === effort
+    && r.status === 'completed' && !r.error && !r.skipped)
+  const correct = graded.filter(r => r.ok).length
+  const total = graded.length
+  return { correct, total, label: total ? Math.round(correct / total * 100) + '%' : '—' }
+}
+
 // A remote HTTP dashboard or an older WebView may lack randomUUID even when
 // getRandomValues is available. Never reuse an ID: the host deduplicates runs.
 export function newRunId(source = globalThis.crypto): string {
@@ -28,9 +42,9 @@ export function recordOutcome(record?: RecordStatus): Outcome {
   return { kind: 'done' }
 }
 
-// The candy endpoint returns completed:true even if the model request failed.
+// Each text question returns completed:true even if the model request failed.
 // Its per-attempt records are persisted under <run_id>.<zero-based index>.
-export function candyOutcome(history: (RecordStatus & { run_id: string })[] | undefined, id: string, runs: number): Outcome {
+export function questionOutcome(history: (RecordStatus & { run_id: string })[] | undefined, id: string, runs: number): Outcome {
   const results = Array.from({ length: runs }, (_, i) =>
     recordOutcome(history?.find(r => r.run_id === id + '.' + i)))
   return results.find(r => r.kind === 'failed')

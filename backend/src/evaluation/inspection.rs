@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     cadence::Cadence,
-    state::{account_key, audio_key, fault, get, pelican_key, settings},
+    state::{account_key, fault, get, legacy_probe_key, pelican_key, settings},
 };
 use chrono::Utc;
 use gateway_plugin_sdk::{ErrorCode, PluginFault, call::data::AccessQuery, client::HostClient};
@@ -43,7 +43,7 @@ impl Trigger {
 pub(super) fn kind(config: &Value) -> RunKind {
     match config["inspection_mode"].as_str() {
         Some("pelican") => RunKind::Pelican,
-        Some("audio") => RunKind::Audio,
+        Some("tibo") => RunKind::Tibo,
         _ => RunKind::Candy,
     }
 }
@@ -242,8 +242,8 @@ pub(super) async fn scan(
             Some(at) => Some(at),
             None => {
                 let (_, pelican) = get(&host, &pelican_key(id)).await?;
-                let (_, audio) = get(&host, &audio_key(id)).await?;
-                cadence.legacy_due(id, &saved, &pelican, &audio)
+                let (_, legacy) = get(&host, &legacy_probe_key(id)).await?;
+                cadence.legacy_due(id, &saved, &pelican, &legacy)
             }
         };
         if let Some(at) = due.filter(|at| *at > now) {

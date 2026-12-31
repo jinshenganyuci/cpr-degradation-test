@@ -3,18 +3,12 @@ export interface Result {
   admission_error?: string; answer?: string; error?: string; skipped?: boolean; duration_ms?: number; input_tokens?: number
   output_tokens?: number; reasoning_tokens?: number; inspection?: boolean; manual_inspection?: boolean
 }
-export type InspectionMode = 'candy' | 'pelican' | 'audio'
-export interface AudioResult {
-  run_id: string; time: string; model: string; effort: string; sample_id?: string
-  status: string; ok: boolean; audio_result: 'accepted' | 'unsupported' | 'inconclusive'
-  message?: string; error?: string; duration_ms?: number
-  input_tokens?: number; output_tokens?: number; reasoning_tokens?: number
-  inspection?: boolean; manual_inspection?: boolean; request_id?: string
-}
+export type QuestionMode = 'tibo' | 'candy'
+export type InspectionMode = QuestionMode | 'pelican'
 export interface DisableRecord {
   sign_out_requested_at?: string
   ended_at?: string
-  time: string; mode: 'candy' | 'audio'
+  time: string; mode: QuestionMode | 'audio' // 兼容历史停用记录
   outcome: 'disabled' | 'skipped' | 'rejected' | 'unconfirmed'
   skip_reason?: 'read_failed' | 'settings_changed' | 'inspection_off' | 'account_missing' | 'enabled_changed' | 'identity_changed' | 'revision_unverified' | 'outside_group'
   sign_out?: 'pending' | 'requested' | 'skipped' | 'unsupported' | 'list_failed' | 'reauthorize' | 'rejected' | 'unconfirmed'
@@ -25,7 +19,7 @@ export interface Account {
   group_ids: string[]; running: boolean; version: number | null
   state: { results?: Result[]; verdict?: string; last_disable?: DisableRecord; inspection_enabled?: boolean; next_at_ms?: number }
   pelicans: PelicanResult[]; pelican_running: boolean
-  audios: AudioResult[]; audio_running: boolean
+  tibo_results: Result[]; tibo_running: boolean
 }
 export interface PelicanResult {
   id: string; time: string; model: string; effort: string; variant: string; status: string
@@ -43,7 +37,7 @@ export interface Snapshot {
   accounts: Account[]; keys: { id: string; name: string; enabled: boolean }[]
   settings: Settings; settings_version: number | null; prompt: string
   pelican_variants: { id: string; label: string; prompt: string }[]
-  audio_model?: string; audio_sample_id?: string
+  tibo_prompt: string
 }
 declare global {
   interface Window {

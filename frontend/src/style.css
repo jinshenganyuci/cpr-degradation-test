@@ -251,7 +251,7 @@ details.problem[open] summary .chev, .row.open .toggle .chev { transform: rotate
 /* Credential lists and history alignment */
 /* Short columns are fixed. Credential, result and model tracks share the rest equally up to their caps;
    any remaining space is spread evenly across the gaps. */
-#candy-panel { --toolbar-columns: minmax(120px, 180px) 200px 120px 84px minmax(0, 1fr); --list-columns: var(--list-checkbox) var(--credential-track) var(--result-track) 56px var(--marks-width) var(--switch-width) 104px var(--action-width); }
+:is(#tibo-panel, #candy-panel) { --toolbar-columns: minmax(120px, 180px) 200px 120px 84px minmax(0, 1fr); --list-columns: var(--list-checkbox) var(--credential-track) var(--result-track) 56px var(--marks-width) var(--switch-width) 104px var(--action-width); }
 #fingerprint-panel { --toolbar-columns: minmax(120px, 180px) 200px 84px minmax(0, 1fr); --list-columns: var(--list-checkbox) var(--credential-track) var(--result-track) minmax(104px, 160px) 84px var(--switch-width) var(--action-width); }
 #pelican-panel { --toolbar-columns: minmax(120px, 180px) 200px 120px 120px minmax(138px, 1fr); --preview-scale: .15; --list-columns: var(--list-checkbox) var(--credential-track) var(--result-track) calc(800px * var(--preview-scale)) var(--switch-width) var(--action-width); }
 #siwc-panel { --toolbar-columns: minmax(120px, 180px) 200px minmax(0, 1fr); --list-columns: var(--list-checkbox) var(--credential-track) var(--result-track) minmax(104px, 160px) 84px var(--switch-width) var(--action-width); }
@@ -271,7 +271,7 @@ details.problem[open] summary .chev, .row.open .toggle .chev { transform: rotate
 .row-actions > .btn.ghost { height:34px; padding:0; }
 .inspect-confirm strong { display:block; margin:10px 0; overflow-wrap:anywhere; }
 .inspect-confirm p.detail-warning { color:var(--danger-ink); }
-#candy-panel .latest .detail-warning { margin-top:4px; font-size:12px; line-height:1.45; }
+:is(#tibo-panel, #candy-panel) .latest .detail-warning { margin-top:4px; font-size:12px; line-height:1.45; }
 @media(max-width:1000px) {
   .row-actions { flex-direction:column; gap:5px; }
   .row-actions > .btn, .row-actions > .btn.ghost { width:100%; flex:none; height:31px; font-size:12px; }
@@ -491,7 +491,7 @@ dialog::backdrop { background: rgb(0 0 0 / 35%); }
   .row-meta { grid-area: meta; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; padding-left: var(--credential-indent); }
   .row-meta.untested > :not(.switch):not(.inspection-cell) { display: none; }
   .row-meta > .switch { align-self: flex-end; margin-left: auto; }
-  #candy-panel .row-meta > :is(.switch, .inspection-cell), #audio-panel .row-meta > :is(.switch, .inspection-cell) { align-self: flex-start; }
+  :is(#tibo-panel, #candy-panel) .row-meta > :is(.switch, .inspection-cell) { align-self: flex-start; }
   .row-meta > .switch::before { content: "启用"; }
   .inspection-cell .switch::before { content: "参与巡检"; }
   .row-meta > .marks { flex: 1; }
@@ -532,13 +532,9 @@ button,input,select,summary { -webkit-tap-highlight-color:transparent; }
 button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 header h1 { display:flex; align-items:center; gap:10px; }
 header h1>.icon { width:24px; height:24px; color:var(--accent-ink); }
-#candy-panel { --credential-track:minmax(130px,1fr); --result-track:minmax(160px,1fr); --marks-width:150px; --list-gap:12px; }
+:is(#tibo-panel, #candy-panel) { --credential-track:minmax(130px,1fr); --result-track:minmax(160px,1fr); --marks-width:150px; --list-gap:12px; }
 #pelican-panel { --credential-track:minmax(150px,1fr); --result-track:minmax(180px,1fr); --list-gap:12px; }
-#audio-panel { --toolbar-columns: minmax(120px, 180px) minmax(180px, 220px) minmax(160px, 200px) minmax(0, 1fr); --credential-track:minmax(140px,1fr); --result-track:minmax(180px,1fr); --marks-width:160px; --list-gap:12px; --list-columns: var(--list-checkbox) var(--credential-track) var(--result-track) var(--marks-width) var(--switch-width) 104px var(--action-width); }
-#audio-panel input[readonly], .settings-card input[readonly] { background:var(--sunken); color:var(--muted); cursor:default; }
-.audio-card-body { flex-wrap:wrap; align-items:center; gap:8px 12px; }
-.audio-detail { flex:1; min-width:0; color:var(--ink); overflow-wrap:anywhere; }
-.audio-detail.error { color:var(--danger-ink); }
+.settings-card input[readonly] { background:var(--sunken); color:var(--muted); cursor:default; }
 .mode-selector { display:inline-flex; flex-wrap:wrap; gap:6px; padding:4px; border:1px solid var(--line); border-radius:10px; background:var(--sunken); width:fit-content; max-width:100%; }
 .mode-option { height:32px; padding:0 14px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--muted); font-size:13px; font-weight:600; cursor:pointer; transition:background .15s, color .15s, border-color .15s, box-shadow .15s; }
 .mode-option:hover { color:var(--ink); }
@@ -571,15 +567,12 @@ header h1>.icon { width:24px; height:24px; color:var(--accent-ink); }
 .answer-content>div { color:inherit; font:inherit; }
 .latest-top { flex-wrap:wrap; }
 @media(min-width:769px) and (max-width:1199px) {
- #candy-panel { --list-gap:10px; --marks-width:100px; --action-width:76px; --list-padding:16px; --credential-track:minmax(100px,1fr); --result-track:minmax(120px,1fr); }
+ :is(#tibo-panel, #candy-panel) { --list-gap:10px; --marks-width:100px; --action-width:76px; --list-padding:16px; --credential-track:minmax(100px,1fr); --result-track:minmax(120px,1fr); }
  #pelican-panel { --list-gap:10px; --action-width:76px; --list-padding:16px; --credential-track:minmax(120px,1fr); --result-track:minmax(140px,1fr); }
- #audio-panel { --list-gap:10px; --marks-width:100px; --action-width:76px; --list-padding:16px; --credential-track:minmax(110px,1fr); --result-track:minmax(140px,1fr); }
 }
 @media(min-width:769px) and (max-width:1000px) {
- #candy-panel { --marks-width:76px; --list-gap:8px; --credential-track:minmax(90px,1fr); --result-track:minmax(100px,1fr); --list-columns:var(--list-checkbox) var(--credential-track) var(--result-track) 44px var(--marks-width) 32px 80px var(--action-width); }
- #audio-panel { --marks-width:76px; --list-gap:8px; --credential-track:minmax(100px,1fr); --result-track:minmax(120px,1fr); --list-columns:var(--list-checkbox) var(--credential-track) var(--result-track) var(--marks-width) 32px 80px var(--action-width); }
+ :is(#tibo-panel, #candy-panel) { --marks-width:76px; --list-gap:8px; --credential-track:minmax(90px,1fr); --result-track:minmax(100px,1fr); --list-columns:var(--list-checkbox) var(--credential-track) var(--result-track) 44px var(--marks-width) 32px 80px var(--action-width); }
  #toolbar { grid-template-columns:minmax(100px,1fr) minmax(160px,1.4fr) 100px 78px auto; gap:12px; }
- #audio-toolbar { grid-template-columns:minmax(100px,1fr) minmax(150px,1.2fr) minmax(130px,1fr) auto; gap:12px; }
 }
 @media(max-width:768px) {
  body { padding-inline:12px; }
@@ -623,7 +616,7 @@ html body { background:var(--bg); color:var(--ink); min-height:0; }
 .result-preview-text { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
 
 @media(min-width:1001px) {
-  #candy-panel, #audio-panel, #pelican-panel { --action-width:164px; }
+  :is(#tibo-panel, #candy-panel), #pelican-panel { --action-width:164px; }
 }
 
 /* 保持登出状态与时长相邻，窄屏可在两个完整标签之间换行。 */

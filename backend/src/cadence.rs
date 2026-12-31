@@ -82,9 +82,9 @@ impl Cadence {
         id: &str,
         state: &Value,
         pelican: &Value,
-        audio: &Value,
+        legacy_probe: &Value,
     ) -> Option<i64> {
-        let anchor = [state, pelican, audio]
+        let anchor = [state, pelican, legacy_probe]
             .into_iter()
             .filter_map(|s| s["results"].as_array())
             .flatten()
@@ -171,7 +171,7 @@ mod tests {
             {"inspection":true,"time":"1970-01-01T08:10:00+08:00","duration_ms":5000},
             {"inspection":false,"time":"1970-01-01T08:59:00+08:00"}]});
         let pl = json!({"results":[{"inspection":true,"time":"1970-01-01T00:43:00Z"}]});
-        let audio = json!({"results":[{"inspection":true,"time":"1970-01-01T00:59:59Z","duration_ms":1000}]});
+        let legacy_probe = json!({"results":[{"inspection":true,"time":"1970-01-01T00:59:59Z","duration_ms":1000}]});
         let empty = json!({});
         let old = Cadence::CrossHour
             .legacy_due("a", &state, &empty, &empty)
@@ -188,7 +188,7 @@ mod tests {
                 >= 73 * MINUTE
         );
         assert_eq!(
-            Cadence::CrossHour.legacy_due("a", &state, &pl, &audio),
+            Cadence::CrossHour.legacy_due("a", &state, &pl, &legacy_probe),
             Some(2 * HOUR)
         );
         assert_eq!(

@@ -92,8 +92,20 @@ pub fn pelican_page_key(account_id: &str, record_id: &str) -> String {
     format!("pelican_page.{account_id}.{record_id}")
 }
 
-pub fn audio_key(id: &str) -> String {
+pub fn tibo_key(id: &str) -> String {
+    format!("tibo.{id}")
+}
+
+// 仅用于还原没有持久化巡检时间的旧计划，不向新历史导入任何记录。
+pub fn legacy_probe_key(id: &str) -> String {
     format!("audio.{id}")
+}
+
+pub fn valid_effort(v: &Value) -> bool {
+    matches!(
+        v["effort"].as_str(),
+        Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")
+    )
 }
 
 pub fn settings(value: Value) -> Value {
@@ -115,6 +127,19 @@ pub fn settings(value: Value) -> Value {
     if let Some(object) = value.as_object() {
         for (k, v) in object {
             defaults[k] = v.clone();
+        }
+    }
+    if defaults["inspection_mode"] == "audio" {
+        defaults["inspection_mode"] = json!("tibo");
+        // 旧版固定模型，允许未填写模型和推理强度。
+        if defaults["model"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            defaults["model"] = json!("gpt-6.1-sol");
+        }
+        if !valid_effort(&defaults) {
+            defaults["effort"] = json!("low");
         }
     }
     // 兼容旧管理端的字段，升级时不再沿用 30/30 等旧间隔。
@@ -166,6 +191,28 @@ pub fn merge_pelican_history(saved: &mut Value, incoming: &[Value]) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migration_keeps_settings_and_only_replaces_the_retired_mode() {
+        for (before, after) in [
+            ("audio", "tibo"),
+            ("candy", "candy"),
+            ("pelican", "pelican"),
+            ("tibo", "tibo"),
+        ] {
+            let saved = json!({"inspection_mode":before, "model":"custom", "effort":"high",
+                "group_id":"g", "plus_interval_minutes":21, "enabled":true, "sign_out_on_degraded":true,
+                "client_key_id":"demo", "inspection_start":"06:00", "max_tests_per_account":7});
+            let effective = settings(saved.clone());
+            assert_eq!(effective["inspection_mode"], after);
+            for (key, value) in saved.as_object().unwrap() {
+                if key != "inspection_mode" {
+                    assert_eq!(effective[key], *value);
+                }
+            }
+            assert_eq!(settings(effective.clone()), effective);
+        }
+    }
+
     #[test]
     fn import_preserves_new_results_and_deduplicates_retries() {
         let old = json!({"run_id":"old","time":"2026-01-01T00:00:00Z","ok":true});
