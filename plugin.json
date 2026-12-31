@@ -3,7 +3,7 @@
   "name": "degradation-test",
   "displayName": "降智测试",
   "publisher": "community",
-  "version": "1.1.17",
+  "version": "1.1.18",
   "description": "Tibo 巡检连续答错 3 次后用糖果题复核。两阶段各答错 3 次才确认降级，按设置停用账号并请求登出全部设备。",
   "license": "GPL-3.0-only",
   "author": "Degradation Test contributors",
