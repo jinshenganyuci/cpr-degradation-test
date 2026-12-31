@@ -14,7 +14,7 @@
 </p>
 
 > [!IMPORTANT]
-> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.18 重构账号列表和设置界面，保留 Tibo 巡检的糖果题复核，沿用 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
+> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.19 更新套餐徽章和列表排序，保留 Tibo 巡检的糖果题复核，沿用 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
 
 <img src="docs/images/tibo-preview.png" width="100%" alt="Tibo 检测界面，可查看题目、正确率、历史记录和降智持续时间。">
 
@@ -42,7 +42,7 @@
 
 | 项目 | 要求 |
 | :--- | :--- |
-| 插件 | `community.degradation-test` · **v1.1.18**，不自动继承其他发布者的实例或历史 |
+| 插件 | `community.degradation-test` · **v1.1.19**，不自动继承其他发布者的实例或历史 |
 | 宿主 | Codex Proxy RS `>=3.70.0, <4.0.0` 且支持插件协议 v9，见 [plugin.json](plugin.json) |
 | 构建环境 | 以下以 Linux 本机构建为例：Rust 1.99.1+、Node.js 24、pnpm 11、[cpr-plugin CLI](https://github.com/zyycn/codex-proxy-rs/tree/v3.70.0/backend/apps/plugin-cli) |
 
@@ -86,7 +86,7 @@ cpr-plugin package \
 
 ## 自动巡检
 
-**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.18 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
+**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.19 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
 
 升级时保留已保存的糖果题或鹈鹕模式。旧音频快检配置自动回退到 Tibo 检测，沿用已保存的模型、推理强度、分组、Key、时段和处置开关。旧音频历史不计入 Tibo。原账号的停用记录和降智计时继续保留。要切换方式，请在「设置 → 自动巡检」选择「Tibo 检测」并保存。
 
@@ -124,7 +124,7 @@ cpr-plugin package \
 
 - 选择「全部 OpenAI 分组」可覆盖所有已启用且开启「参与巡检」的 OpenAI 账号。客户端 Key 用于发起请求和结算，须有对应账号和模型的权限。
 - Tibo 检测、糖果题和鹈鹕优先显示自定义账号名称。名称留空时，第一行显示邮箱前缀，第二行显示完整邮箱。没有邮箱时显示 CPR 账号 ID。脱敏会同时隐藏名称和邮箱。插件不会修改 CPR 账号资料。
-- 账号先排 Pro（含 ProLite、ProMax），再排 Plus，最后排其他套餐。各组内已启用账号排在停用账号前面，同状态保留原顺序。「参与巡检」不影响排序。
+- 账号依次显示 Pro 500、Pro 200、Pro 100、Business Premium、Business 与 Team（同档）、Plus、其他套餐。同档内已启用账号优先，启停状态相同时保持宿主顺序。概览和 Pro 筛选包含三个 Pro 档位。「参与巡检」不影响排序。
 - 「参与巡检」决定单个账号是否接受检查，Tibo 检测与糖果题页面同步。三个页面的「启用」开关可以直接改变 CPR 账号调度状态，影响使用该账号的所有 Key。操作只针对当前账号，保留「参与巡检」设置和历史。正在测试的账号需等本轮结束再切换。
 - 「降级时停用账号」适用于Tibo 检测和糖果题。关闭后只记录结果。每次请求只针对当前账号，停用后所有使用该账号的 Key 都会受影响。
 

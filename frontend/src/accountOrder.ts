@@ -1,21 +1,33 @@
 import type { Account } from './api'
 
-function planRank(plan?: string) {
-  switch (plan?.trim().toLowerCase()) {
-    case 'pro':
-    case 'prolite':
-    case 'promax':
-      return 0
-    case 'plus':
-      return 1
-    default:
-      return 2
-  }
+// Dash resolves aliases before ranking. In particular the self-serve Business
+// subscription has "prolite" in its raw name but is not a Pro 100 subscription.
+const plans = [
+  { aliases: ['promax', 'pro500'], label: 'Pro 500', rank: -1, badge: 'plan-promax', group: 'pro' },
+  { aliases: ['pro', 'pro200'], label: 'Pro 200', rank: 0, badge: 'plan-pro', group: 'pro' },
+  { aliases: ['prolite', 'pro100'], label: 'Pro 100', rank: 1, badge: 'plan-prolite', group: 'pro' },
+  { aliases: ['businesspremium', 'selfservebusinessprolite'], label: 'Business Premium', rank: 2, badge: 'plan-biz', group: 'other' },
+  { aliases: ['business'], label: 'Business', rank: 3, badge: 'plan-biz-std', group: 'other' },
+  { aliases: ['team'], label: 'Team', rank: 3, badge: 'plan-biz-std', group: 'other' },
+  { aliases: ['plus'], label: 'Plus', rank: 4, badge: 'plan-plus', group: 'plus' },
+] as const
+
+const byAlias = new Map<string, typeof plans[number]>()
+for (const plan of plans) {
+  for (const alias of plan.aliases) byAlias.set(alias, plan)
 }
 
-// 只给列表排序。保留原数组供批量测试使用，同档同状态沿用宿主顺序。
+export function displayPlan(name?: string | null) {
+  const key = name?.toLowerCase().replace(/[\s_-]+/g, '') ?? ''
+  return byAlias.get(key) ?? {
+    label: name?.trim() ? name : '未知套餐', rank: 5, badge: 'plan-other', group: 'other',
+  } as const
+}
+
+// Keep the host order for ties and never reorder the underlying batch targets.
 export function orderForDisplay(accounts: readonly Account[]): Account[] {
-  return [...accounts].sort((a, b) =>
-    planRank(a.plan_type) - planRank(b.plan_type) || Number(b.enabled) - Number(a.enabled)
-  )
+  return accounts
+    .map(account => ({ account, rank: displayPlan(account.plan_type).rank }))
+    .sort((a, b) => a.rank - b.rank || Number(b.account.enabled) - Number(a.account.enabled))
+    .map(item => item.account)
 }

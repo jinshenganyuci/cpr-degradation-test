@@ -4,7 +4,8 @@ import { accuracy, reviewLabel, batchSummary, questionOutcome, questionResults, 
 import { orderForDisplay } from './accountOrder'
 import { accountIdentity } from './accountIdentity'
 import HealthBars from './HealthBars.vue'
-import { barKind, barText, batchTargets, matches, planOf, stateOf, totals, type Plan, type StateFilter } from './overview'
+import { barKind, barText, batchTargets, matches, stateOf, totals, type Plan, type StateFilter } from './overview'
+import PlanBadge from './PlanBadge.vue'
 import AccountName from './AccountName.vue'
 import SignOutTags from './SignOutTags.vue'
 import { activeSignOut } from './degradationTime'
@@ -605,7 +606,7 @@ async function clearPelicans() {
                   <div class="name-line">
                     <label class="select-cell" @click.stop><input type="checkbox" :checked="activeSelection.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || anyBatch" @change="activeSelection=toggle(activeSelection,a.account_id)" /></label>
                     <AccountName :identity="identity" :aria-expanded="expanded.includes(a.account_id)" :aria-controls="'history-'+a.account_id" />
-                    <span v-if="a.plan_type" class="plan" :class="planOf(a)">{{ planOf(a)==='plus' ? 'Plus' : a.plan_type.toLowerCase()==='pro' ? 'Pro' : a.plan_type }}</span>
+                    <PlanBadge :name="a.plan_type" />
                   </div>
                   <div class="meta-line">
                     <span class="pill status" :class="state">{{ statusText(a,state) }}</span>
@@ -660,6 +661,7 @@ async function clearPelicans() {
               <section v-if="expanded.includes(a.account_id)" :id="'history-'+a.account_id" class="history-panel">
                 <div class="history-title">
                   <b>{{ inspectionModeLabel(mode) }}历史记录</b>
+                  <PlanBadge :name="a.plan_type" />
                   <span>{{ schedule }}</span>
                   <span v-if="a.state.last_disable">{{ disableSummary(a.state.last_disable) }}</span>
                 </div>

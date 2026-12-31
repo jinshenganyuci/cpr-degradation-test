@@ -2,6 +2,16 @@
 @import 'tailwindcss/theme.css' layer(theme);
 @import '@codex-proxy/ui/tailwind.css';
 @import 'tailwindcss/utilities.css' layer(utilities) source('./');
+@import './planBadges.css';
+
+/* Explicit CPR themes take priority over the OS, including on theme changes. */
+@custom-variant cpr-dark {
+  :root[data-theme="dark"] { @slot; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"], [data-theme="dark"]) { @slot; }
+  }
+}
+
 :root {
 --bg: #f6f8fa;
 --surface: #ffffff;
@@ -26,18 +36,12 @@
 --warn-ink: #92400e;
 --warn-soft: rgb(245 158 11 / 13%);
 --warn-line: rgb(217 119 6 / 28%);
---pro-bg: linear-gradient(135deg, #fff8dc, #fde087 55%, #eab308);
---pro-ink: #6b4700;
---pro-line: rgb(202 138 4 / 45%);
---plus-bg: #eff6ff;
---plus-ink: #1d4ed8;
---plus-line: #bfdbfe;
 --shadow-sm: 0 1px 2px rgb(15 23 42 / 4%);
 --shadow-md: 0 8px 24px rgb(15 23 42 / 8%);
 color-scheme:light;
 --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
-:root[data-theme="dark"], [data-theme="dark"] {
+@variant cpr-dark {
 --bg: #0b1120;
 --surface: #131c2e;
 --surface-2: #1c283d;
@@ -61,12 +65,6 @@ color-scheme:light;
 --warn-ink: #fcd34d;
 --warn-soft: rgb(245 158 11 / 16%);
 --warn-line: rgb(251 191 36 / 32%);
---pro-bg: linear-gradient(135deg, #4b390a, #715610 55%, #997312);
---pro-ink: #fef08a;
---pro-line: rgb(234 179 8 / 50%);
---plus-bg: rgb(59 130 246 / 16%);
---plus-ink: #93c5fd;
---plus-line: rgb(59 130 246 / 34%);
 --shadow-sm: 0 1px 2px rgb(0 0 0 / 25%);
 --shadow-md: 0 12px 28px rgb(0 0 0 / 40%);
 color-scheme:dark;
@@ -84,9 +82,9 @@ html[style*="--plugin-viewport-height"] main {
 }
 button,input,select { color:inherit; font:inherit; font-variant-numeric:tabular-nums; margin:0 }
 button { background:none; border:0; padding:0; cursor:pointer }
-button,.switch,.select-cell,.pill,.plan,.tag { -webkit-tap-highlight-color:transparent; touch-action:manipulation; user-select:none; -webkit-user-select:none }
-button,.pill,.plan,.tag,.switch input,.card { transition:transform 120ms var(--ease-out),opacity 150ms var(--ease-out),background-color 150ms var(--ease-out),border-color 150ms var(--ease-out) }
-button:not(:disabled):active,.pill:active,.plan:active,.tag:active,.switch:active input:not(:disabled) { transform:scale(.97) }
+button,.switch,.select-cell,.pill,.plan-badge,.tag { -webkit-tap-highlight-color:transparent; touch-action:manipulation; user-select:none; -webkit-user-select:none }
+button,.pill,.plan-badge,.tag,.switch input,.card { transition:transform 120ms var(--ease-out),opacity 150ms var(--ease-out),background-color 150ms var(--ease-out),border-color 150ms var(--ease-out) }
+button:not(:disabled):active,.pill:active,.plan-badge:active,.tag:active,.switch:active input:not(:disabled) { transform:scale(.97) }
 button:disabled,input:disabled,select:disabled { opacity:.48; cursor:not-allowed }
 :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 h1,h2,p,pre,ol { margin:0 }
@@ -117,7 +115,7 @@ h2 { font-size:15px; font-weight:650 }
 .segment button[aria-selected=true],.segment button[aria-pressed=true],.mode-option.active { background:var(--surface); color:var(--accent); box-shadow:0 1px 4px #0f172a1a }
 .card { background:var(--surface); border:1px solid var(--line); box-shadow:var(--shadow-sm); border-radius:14px }
 .btn { height:36px; border-radius:9px; background:var(--accent); color:white; border:1px solid transparent; justify-content:center; gap:5px; padding:0 14px; font-size:13px; font-weight:600; white-space:nowrap }
-[data-theme=dark] .btn:not(.soft,.ghost,.danger,:disabled) { color:#062c2b }
+@variant cpr-dark { .btn:not(.soft,.ghost,.danger,:disabled) { color:#062c2b } }
 .btn.ghost { color:var(--ink); background:var(--surface); border-color:var(--line) }
 .btn.danger,.bad,.detail-warning,.error,.clear { color:var(--bad-ink) }
 .btn.danger,.pill.bad { background:var(--bad-soft) }
@@ -182,23 +180,26 @@ input[type=checkbox] { cursor:pointer; accent-color:var(--accent); width:15px; h
 
 /* One layout for all three account lists */
 .account-list { display:grid; grid-template-columns:minmax(0,1fr); gap:7px }
-.row { position:relative; overflow:hidden; --rail:var(--line-strong) }
+.row { position:relative; overflow:visible; --rail:var(--line-strong) }
 .row[data-state=normal] { --rail:var(--ok) }
 .row[data-state=disabled] { --rail:var(--warn) }
-.row:before { content:''; position:absolute; inset:0 auto 0 0; width:3.5px; background:var(--rail); pointer-events:none }
+.row:before { content:''; position:absolute; inset:0; border-radius:inherit; background:linear-gradient(to right,var(--rail) 3.5px,transparent 3.5px); z-index:1; pointer-events:none }
 .row-main { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 58px minmax(138px, .93fr) auto; grid-template-areas:"id latest rate spark controls"; align-items:center; gap:14px; padding:9px 14px; min-height:67px; cursor:pointer }
 .picture .row-main { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(140px,.85fr) auto; grid-template-areas:"id latest spark controls" }
 .identity { grid-area:id }
-.name-line { gap:7px }
+.name-line { gap:7px; container-type:inline-size }
+.name-line:has(.plan-biz) { flex-wrap:wrap }
+.name-line:has(.plan-biz) .toggle { max-width:calc(100% - 32px) }
+@container (max-width:260px) {
+  .name-line:has(.plan-biz) .toggle { flex:1 0 calc(100% - 32px) }
+  .name-line .plan-biz { margin-left:25px }
+}
 .select-cell { justify-content:center; min-height:23px; width:17px; flex:none; cursor:pointer }
 .toggle { user-select:text; -webkit-user-select:text; gap:4px; text-align:left; font-weight:650; font-size:14px; line-height:1.35 }
 .toggle .chev { color:var(--muted) }
 .account-title,.account-email,.answer-content,.hint-text,.error,.detail-warning,.global-flash span,.thumb span,.model-warning { user-select:text; -webkit-user-select:text; cursor:text; overflow-wrap:anywhere }
-.plan,.pill,.tag { display:inline-flex; align-items:center; gap:4px; border-radius:6px; padding:2px 7px; font-size:11px; line-height:1.4; font-weight:550; flex:none; max-width:100% }
-.plan,.tag,.status:not(.normal,.disabled),.pill.skip { background:var(--surface-2); color:var(--muted) }
-.plan { padding:1px 6px; border:1px solid var(--line); font-weight:650 }
-.plan.pro { background:var(--pro-bg); border-color:var(--pro-line); color:var(--pro-ink) }
-.plan.plus { background:var(--plus-bg); border-color:var(--plus-line); color:var(--plus-ink) }
+.pill,.tag { display:inline-flex; align-items:center; gap:4px; border-radius:6px; padding:2px 7px; font-size:11px; line-height:1.4; font-weight:550; flex:none; max-width:100% }
+.tag,.status:not(.normal,.disabled),.pill.skip { background:var(--surface-2); color:var(--muted) }
 .meta-line { flex-wrap:wrap; gap:3px 8px; margin:3px 0 0 42px; font-size:11.5px; color:var(--muted); overflow-wrap:anywhere }
 .pill { border-radius:20px; white-space:nowrap }
 .pill .icon,.metrics .icon,.metric .icon,.elapsed .icon { width:13px; height:13px }
@@ -234,7 +235,7 @@ input[type=checkbox] { cursor:pointer; accent-color:var(--accent); width:15px; h
 .row-actions .btn { font-size:12px; min-width:76px; width:76px; padding:0; height:32px; border-radius:8px; gap:3px }
 .row-actions .btn.ghost { min-width:82px; width:82px }
 .row-actions .icon { width:14px; height:14px }
-.history-panel { border-top:1px solid var(--line); padding:12px 16px; background:var(--bg); animation:reveal 150ms var(--ease-out); transform-origin:top }
+.history-panel { border-radius:0 0 13px 13px; border-top:1px solid var(--line); padding:12px 16px; background:var(--bg); animation:reveal 150ms var(--ease-out); transform-origin:top }
 .history-title,.result-meta,.record-meta,.metric { color:var(--muted); font-size:12px; gap:6px; flex-wrap:wrap; overflow-wrap:anywhere }
 .history-title { margin-bottom:9px; gap:5px 14px }
 .history-title b { color:var(--ink) }
@@ -449,5 +450,5 @@ dialog strong { color:var(--ink) }
 }
 @media (prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important }
-  button:active,.pill:active,.tag:active,.plan:active,.switch:active input { transform:none !important }
+  button:active,.pill:active,.tag:active,.plan-badge:active,.switch:active input { transform:none !important }
 }

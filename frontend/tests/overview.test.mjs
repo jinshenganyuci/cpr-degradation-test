@@ -60,3 +60,21 @@ test('bar colors distinguish incomplete or skipped requests from wrong answers',
   assert.deepEqual([undefined,{skipped:true,error:'skip'},{status:'failed'},{status:'completed',ok:true},{status:'completed',ok:false}].map(barKind),
     ['idle','skip','err','ok','bad'])
 })
+
+test('overview and quick filters agree on all Dash Pro aliases and exclude Business Premium', () => {
+  const list = ['pro500', 'ProMax', 'PRO', 'Pro 200', 'Pro-Lite', 'Pro_100', 'team',
+    'SelfServeBusinessProLite', 'businesspremium', 'Business', 'PLUS', 'Free']
+    .map((plan_type, i) => account(String(i), { plan_type, enabled: i % 2 === 0 }))
+  for (const mode of ['tibo', 'candy', 'pelican']) {
+    const counts = totals(list, mode)
+    assert.equal(counts.pro, 6)
+    assert.equal(counts.plus, 1)
+    assert.equal(counts.all, list.length)
+    for (const plan of ['pro', 'plus']) {
+      const found = list.filter(a => matches(a, mode, { ...query, plan }))
+      assert.equal(found.length, counts[plan])
+      assert.deepEqual(found, plan === 'pro' ? list.slice(0, 6) : list.slice(10, 11))
+    }
+    assert.equal(list.filter(a => matches(a, mode, { ...query, plan: 'pro', enabledOnly: true })).length, 3)
+  }
+})

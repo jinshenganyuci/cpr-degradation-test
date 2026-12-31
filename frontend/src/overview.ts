@@ -1,3 +1,4 @@
+import { displayPlan } from './accountOrder.ts'
 import type { Account, InspectionMode, Result } from './api'
 
 export type StateFilter = 'all' | 'normal' | 'disabled' | 'pending'
@@ -7,9 +8,7 @@ export interface Filters {
 }
 
 export function planOf(account: Account) {
-  const plan = account.plan_type?.trim().toLowerCase()
-  if (plan === 'pro' || plan === 'promax' || plan === 'prolite') return 'pro'
-  return plan === 'plus' ? 'plus' : 'other'
+  return displayPlan(account.plan_type).group
 }
 
 // A page-specific missing history never overrides an actual inspection or disable.

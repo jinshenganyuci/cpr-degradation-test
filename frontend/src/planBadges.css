@@ -1,0 +1,217 @@
+/* Dash's outer pill paints the glow. Only the inner text may be clipped. */
+.plan-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.name-line .plan-other { max-width: 52%; }
+
+/* 徽章与语义芯片（全系圆角金属标：Pro 200 鎏金 / Pro 100 香槟 / Business Premium 黑金 / Business 冷银 / Plus 冰蓝） */
+.plan-pro,
+.plan-prolite,
+.plan-promax,
+.plan-biz,
+.plan-biz-std,
+.plan-plus {
+  position: relative;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  isolation: isolate;
+}
+
+/* Pro 200：流光金属金卡 */
+.plan-pro {
+  background:
+    radial-gradient(circle at 18% 24%, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.72) 18%, rgba(255, 255, 255, 0) 42%),
+    linear-gradient(135deg, #fff9e3 0%, #ffe07f 52%, #e0aa14 100%);
+  border: 1px solid rgba(217, 165, 22, 0.72);
+  box-shadow:
+    0 1px 3px rgba(133, 92, 0, 0.16),
+    0 0 0 1px rgba(255, 255, 255, 0.22) inset,
+    0 0 14px rgba(255, 214, 98, 0.28);
+  color: #6b4b00;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+.plan-pro::before {
+  content: "";
+  position: absolute;
+  inset: -5px -8px;
+  border-radius: inherit;
+  background: radial-gradient(circle at 18% 22%, rgba(255, 255, 255, 0.9) 0%, rgba(255, 237, 158, 0.58) 32%, rgba(255, 215, 91, 0) 72%);
+  filter: blur(8px);
+  opacity: 0.72;
+  pointer-events: none;
+  z-index: -1;
+}
+@media (dynamic-range: high) {
+  .plan-pro {
+    background:
+      radial-gradient(circle at 18% 24%, color(display-p3 1 0.99 0.94) 0%, color(display-p3 1 0.97 0.82 / 0.82) 18%, color(display-p3 1 0.95 0.7 / 0) 42%),
+      linear-gradient(135deg, color(display-p3 1 0.98 0.88), color(display-p3 0.99 0.86 0.34), color(display-p3 0.92 0.68 0.05));
+    border-color: color(display-p3 0.9 0.73 0.12 / 0.85);
+    color: color(display-p3 0.43 0.3 0);
+  }
+}
+@supports (color: color(rec2100-linear 1 1 1)) {
+  @media (dynamic-range: high) {
+    .plan-pro {
+      dynamic-range-limit: no-limit;
+      box-shadow:
+        0 1px 4px color(display-p3 0.45 0.28 0 / 0.22),
+        0 0 0 1px color(display-p3 1 0.98 0.86 / 0.3) inset,
+        0 0 14px color(display-p3 1 0.89 0.2 / 0.36),
+        0 0 26px color(rec2100-linear 3.6 2.9 0.7 / 0.45);
+    }
+  }
+}
+@media (max-width: 767px) {
+  .plan-pro::before { content: none; }
+}
+
+/* Pro 100：拉丝香槟轻金 */
+.plan-prolite {
+  background:
+    radial-gradient(circle at 20% 24%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0) 46%),
+    linear-gradient(135deg, #fffdf5 0%, #f7ebd0 54%, #e5cfa0 100%);
+  border: 1px solid rgba(196, 162, 92, 0.55);
+  box-shadow:
+    0 1px 2px rgba(120, 92, 36, 0.1),
+    0 0 0 1px rgba(255, 255, 255, 0.45) inset;
+  color: #7c5c1f;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+/* Pro 500：和田玉 · 金镶玉 */
+.plan-promax {
+  padding: 1px 10px;
+  border: 2px solid transparent;
+  background:
+    radial-gradient(90% 58% at 36% 0%, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.2) 46%, transparent 72%) padding-box,
+    radial-gradient(140% 170% at 50% 40%, #fbfbf3 20%, #e7e8d2 60%, #c3c6a3 100%) padding-box,
+    linear-gradient(180deg, #fbeebf 0%, #e2bf63 34%, #b48a2c 62%, #8d6a1f 80%, #d6b25a 100%) border-box;
+  box-shadow: inset 0 0 0 0.5px rgba(110, 82, 24, 0.34), 0 1px 3px rgba(96, 74, 22, 0.3), 0 0 10px rgba(214, 172, 74, 0.32);
+  color: #33402b;
+  text-shadow: 0 1px 0 rgba(255, 255, 246, 0.7);
+}
+
+/* Business Premium：黑金尊享（与 Pro 200 黄金卡同级双旗舰） */
+.plan-biz {
+  background:
+    radial-gradient(circle at 16% 22%, rgba(255, 224, 127, 0.26) 0%, rgba(255, 214, 98, 0.08) 22%, rgba(255, 214, 98, 0) 48%),
+    linear-gradient(135deg, #272219 0%, #17140f 54%, #0b0a08 100%);
+  border: 1px solid rgba(226, 180, 50, 0.72);
+  box-shadow:
+    0 2px 6px rgba(15, 23, 42, 0.28),
+    0 0 0 1px rgba(255, 224, 127, 0.16) inset,
+    0 0 12px rgba(224, 170, 20, 0.22);
+  color: #fde68a;
+  text-shadow: 0 0 8px rgba(251, 191, 36, 0.28);
+}
+
+/* Business / Team 普通版：液态冷银（清晰区分于 Business Premium 黑金，与全系金属胶囊统一） */
+.plan-biz-std {
+  background:
+    radial-gradient(circle at 18% 22%, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.68) 20%, rgba(255, 255, 255, 0) 46%),
+    linear-gradient(135deg, #ffffff 0%, #e7edf4 52%, #c3cfdd 100%);
+  border: 1px solid rgba(100, 116, 139, 0.45);
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.1),
+    0 0 0 1px rgba(255, 255, 255, 0.65) inset;
+  color: #334155;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+/* Plus：冰川蓝铂 */
+.plan-plus {
+  background:
+    radial-gradient(circle at 18% 24%, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.65) 18%, rgba(255, 255, 255, 0) 44%),
+    linear-gradient(135deg, #f2f9ff 0%, #cce7ff 52%, #8ac5fa 100%);
+  border: 1px solid rgba(56, 152, 236, 0.56);
+  box-shadow:
+    0 1px 3px rgba(14, 92, 158, 0.14),
+    0 0 0 1px rgba(255, 255, 255, 0.45) inset,
+    0 0 12px rgba(96, 185, 255, 0.22);
+  color: #0c4a6e;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+.plan-other { padding: 2px 8px; border-radius: 6px; font-weight: 600; background: var(--surface-2); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+
+@variant cpr-dark {
+  .plan-pro {
+    background:
+      radial-gradient(circle at 18% 24%, rgba(255, 229, 138, 0.32) 0%, rgba(255, 214, 98, 0.18) 18%, rgba(255, 214, 98, 0) 44%),
+      linear-gradient(135deg, #4f3d0b 0%, #6e5510 48%, #8f6d10 100%);
+    border-color: rgba(226, 180, 50, 0.72);
+    box-shadow:
+      0 1px 6px rgba(0, 0, 0, 0.32),
+      0 0 0 1px rgba(255, 220, 120, 0.16) inset,
+      0 0 16px rgba(255, 196, 44, 0.22);
+    color: #fff0a8;
+    text-shadow: 0 0 10px rgba(255, 212, 79, 0.22);
+  }
+  .plan-pro::before {
+    background: radial-gradient(circle at 18% 24%, rgba(255, 229, 138, 0.42) 0%, rgba(255, 197, 66, 0.28) 34%, rgba(255, 187, 0, 0) 74%);
+    opacity: 0.75;
+  }
+  .plan-prolite {
+    background:
+      radial-gradient(circle at 20% 24%, rgba(247, 232, 194, 0.18) 0%, rgba(247, 232, 194, 0) 48%),
+      linear-gradient(135deg, #2d2618 0%, #3d3320 55%, #4f4228 100%);
+    border-color: rgba(212, 182, 118, 0.45);
+    box-shadow:
+      0 1px 4px rgba(0, 0, 0, 0.28),
+      0 0 0 1px rgba(247, 232, 194, 0.1) inset;
+    color: #f3dfae;
+    text-shadow: none;
+  }
+  .plan-promax {
+    background:
+      radial-gradient(90% 58% at 36% 0%, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0.1) 46%, transparent 72%) padding-box,
+      radial-gradient(140% 170% at 50% 40%, #ecebdd 20%, #d8d8c0 60%, #b6b993 100%) padding-box,
+      linear-gradient(180deg, #efdca0 0%, #cfa94f 34%, #9c7524 62%, #74561a 80%, #c39f4c 100%) border-box;
+    color: #2e3a26;
+  }
+  .plan-biz {
+    background:
+      radial-gradient(circle at 16% 22%, rgba(255, 224, 127, 0.28) 0%, rgba(255, 214, 98, 0.08) 24%, rgba(255, 214, 98, 0) 50%),
+      linear-gradient(135deg, #2a2418 0%, #19150e 54%, #0e0c09 100%);
+    border-color: rgba(234, 190, 68, 0.74);
+    box-shadow:
+      0 2px 8px rgba(0, 0, 0, 0.48),
+      0 0 0 1px rgba(255, 224, 127, 0.18) inset,
+      0 0 14px rgba(234, 179, 8, 0.22);
+    color: #fef08a;
+    text-shadow: 0 0 8px rgba(251, 191, 36, 0.28);
+  }
+  .plan-biz-std {
+    background:
+      radial-gradient(circle at 18% 24%, rgba(226, 232, 240, 0.24) 0%, rgba(226, 232, 240, 0) 46%),
+      linear-gradient(135deg, #252c38 0%, #343e4e 52%, #475469 100%);
+    border-color: rgba(148, 163, 184, 0.46);
+    box-shadow:
+      0 1px 5px rgba(0, 0, 0, 0.36),
+      0 0 0 1px rgba(255, 255, 255, 0.12) inset;
+    color: #e2e8f0;
+    text-shadow: none;
+  }
+  .plan-plus {
+    background:
+      radial-gradient(circle at 18% 24%, rgba(186, 230, 253, 0.28) 0%, rgba(125, 211, 252, 0.12) 20%, rgba(125, 211, 252, 0) 46%),
+      linear-gradient(135deg, #0f2438 0%, #163754 50%, #1f4f78 100%);
+    border-color: rgba(96, 185, 255, 0.55);
+    box-shadow:
+      0 1px 6px rgba(0, 0, 0, 0.34),
+      0 0 0 1px rgba(186, 230, 253, 0.14) inset,
+      0 0 14px rgba(56, 189, 248, 0.2);
+    color: #bae6fd;
+    text-shadow: 0 0 8px rgba(56, 189, 248, 0.22);
+  }
+}
