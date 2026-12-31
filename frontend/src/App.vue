@@ -604,10 +604,13 @@ async function clearPelicans() {
               <div class="row-main" @click="toggleHistory(a.account_id)">
                 <div class="identity">
                   <div class="name-line">
-                    <label class="select-cell" @click.stop><input type="checkbox" :checked="activeSelection.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || anyBatch" @change="activeSelection=toggle(activeSelection,a.account_id)" /></label>
-                    <AccountName :identity="identity" :aria-expanded="expanded.includes(a.account_id)" :aria-controls="'history-'+a.account_id" />
+                    <div class="account-heading">
+                      <label class="select-cell" @click.stop><input type="checkbox" :checked="activeSelection.includes(a.account_id)" :aria-label="'选择 '+identity.label" :disabled="!a.enabled || anyBatch" @change="activeSelection=toggle(activeSelection,a.account_id)" /></label>
+                      <AccountName :identity="identity" :aria-expanded="expanded.includes(a.account_id)" :aria-controls="'history-'+a.account_id" />
+                    </div>
                     <PlanBadge :name="a.plan_type" />
                   </div>
+                  <span v-if="identity.email" class="account-email" :title="identity.email">{{ identity.email }}</span>
                   <div class="meta-line">
                     <span class="pill status" :class="state">{{ statusText(a,state) }}</span>
                     <time v-if="recent" :title="'最近检测 '+time(recent.time)+' 北京时间'">最近 {{ time(recent.time).slice(11,16) }}</time>

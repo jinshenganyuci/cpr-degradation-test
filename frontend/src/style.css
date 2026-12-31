@@ -97,11 +97,11 @@ h2 { font-size:15px; font-weight:650 }
 .wrap { width:100%; max-width:1336px; margin-inline:auto; padding-inline:max(22px,env(safe-area-inset-left)) max(22px,env(safe-area-inset-right)) }
 .body-wrap { padding-top:16px; padding-bottom:calc(42px + env(safe-area-inset-bottom)) }
 .topbar { position:sticky; top:0; z-index:20; background:var(--surface-glass); -webkit-backdrop-filter:blur(18px) saturate(160%); backdrop-filter:blur(18px) saturate(160%); border-bottom:1px solid var(--line); padding-top:env(safe-area-inset-top) }
-.nav,.nav-row,.brand,.logo,.live,.segment,.segment button,.btn,.icon-button,.chip,.kpi-label,.kpi-value,.command-top,.search,.switch,.legend,.legend span,.list-head,.list-head label,.list-head button,.meta-line,.name-line,.toggle,.select-cell,.degraded-strip,.elapsed,.latest-head,.metrics,.metrics span,.pill,.controls,.row-actions,.switches,.spark-label,.result-meta,.record-meta,.metric,.answer-toggle,.history-title,.settings-card-header,.mode-selector,.settings-save,.flow,.flow li,.section-head,.dialog-actions,.global-flash,.hint-title { display:flex; align-items:center; gap:8px }
+.nav,.nav-row,.brand,.logo,.live,.segment,.segment button,.btn,.icon-button,.chip,.kpi-label,.kpi-value,.command-top,.search,.switch,.legend,.legend span,.list-head,.list-head label,.list-head button,.meta-line,.account-heading,.toggle,.select-cell,.degraded-strip,.elapsed,.latest-head,.metrics,.metrics span,.pill,.controls,.row-actions,.switches,.spark-label,.result-meta,.record-meta,.metric,.answer-toggle,.history-title,.settings-card-header,.mode-selector,.settings-save,.flow,.flow li,.section-head,.dialog-actions,.global-flash,.hint-title { display:flex; align-items:center; gap:8px }
 .nav,.kpi-label,.spark-label,.settings-card-header,.section-head { justify-content:space-between }
 .nav { min-height:62px; gap:16px }
 .nav-row,.segment,.btn,.icon-button,.switch,.logo { flex:none }
-.brand,.live,.chip,.chip-text,.name-line,.toggle,.name,.identity,.latest,.spark,.command-top,.ellipsis,.settings-grid>*,.field,.thumb { min-width:0 }
+.brand,.live,.chip,.chip-text,.name-line,.account-heading,.toggle,.identity,.latest,.spark,.command-top,.ellipsis,.settings-grid>*,.field,.thumb { min-width:0 }
 .logo,.icon-button { width:34px; height:34px; border:1px solid var(--line); justify-content:center; border-radius:10px; background:var(--surface); color:var(--muted) }
 .logo,.icon-button[aria-pressed=true],.btn.soft { background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent) }
 .logo .icon { width:19px; height:19px; stroke-width:2.5 }
@@ -184,16 +184,31 @@ input[type=checkbox] { cursor:pointer; accent-color:var(--accent); width:15px; h
 .row[data-state=normal] { --rail:var(--ok) }
 .row[data-state=disabled] { --rail:var(--warn) }
 .row:before { content:''; position:absolute; inset:0; border-radius:inherit; background:linear-gradient(to right,var(--rail) 3.5px,transparent 3.5px); z-index:1; pointer-events:none }
-.row-main { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 58px minmax(138px, .93fr) auto; grid-template-areas:"id latest rate spark controls"; align-items:center; gap:14px; padding:9px 14px; min-height:67px; cursor:pointer }
-.picture .row-main { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(140px,.85fr) auto; grid-template-areas:"id latest spark controls" }
-.identity { grid-area:id }
-.name-line { gap:7px; container-type:inline-size }
-.name-line:has(.plan-biz) { flex-wrap:wrap }
-.name-line:has(.plan-biz) .toggle { max-width:calc(100% - 32px) }
-@container (max-width:260px) {
-  .name-line:has(.plan-biz) .toggle { flex:1 0 calc(100% - 32px) }
-  .name-line .plan-biz { margin-left:25px }
+/* Reserve the same plan and latest-result tracks on all three pages. */
+.row-main {
+  display:grid;
+  grid-template-columns:minmax(0,1.62fr) 124px minmax(210px,1.2fr) 52px minmax(136px,1fr) auto;
+  grid-template-areas:"id plan latest rate spark controls";
+  align-items:center;
+  gap:12px;
+  padding:9px 14px;
+  min-height:67px;
+  cursor:pointer;
 }
+.picture .row-main { grid-template-areas:"id plan latest spark spark controls" }
+.identity {
+  grid-column:id-start / plan-end;
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 124px;
+  grid-template-columns:subgrid;
+  column-gap:inherit;
+  align-items:center;
+}
+.name-line { display:contents }
+.account-heading { gap:7px }
+.name-line .plan-badge { justify-self:start }
+.account-email,.meta-line,.sign-out-tags { grid-column:1 / -1 }
+.account-email { margin-left:42px; min-width:0; font:400 12px/1.4 ui-monospace,monospace; color:var(--muted) }
 .select-cell { justify-content:center; min-height:23px; width:17px; flex:none; cursor:pointer }
 .toggle { user-select:text; -webkit-user-select:text; gap:4px; text-align:left; font-weight:650; font-size:14px; line-height:1.35 }
 .toggle .chev { color:var(--muted) }
@@ -209,9 +224,9 @@ input[type=checkbox] { cursor:pointer; accent-color:var(--accent); width:15px; h
 .degraded-strip { display:inline-flex; flex-wrap:wrap; gap:3px 8px; max-width:100%; font-size:11px; font-weight:550; border-radius:8px; padding:4px 8px; border:1px solid var(--warn-line); text-align:left }
 .elapsed { border-left:1px solid var(--warn-line); padding-left:8px; gap:4px; white-space:nowrap }
 .latest { grid-area:latest; color:var(--muted); font-size:12px }
-.latest-head { gap:6px }
+.latest-head { gap:3px 6px; flex-wrap:wrap }
 .mono,pre { font-family:ui-monospace,"SF Mono",Menlo,monospace; font-variant-numeric:tabular-nums }
-.latest-head .mono { font-size:11.5px; letter-spacing:-.025em }
+.latest-head .mono { max-width:100%; font-size:11.5px; letter-spacing:-.025em }
 .metrics { color:var(--muted); font-size:11.5px; gap:3px 10px; flex-wrap:wrap; margin-top:5px }
 .metrics span { gap:3px }
 .rate { grid-area:rate; text-align:right; font-size:17px; line-height:1.25 }
@@ -313,7 +328,7 @@ dialog strong { color:var(--ink) }
 }
 @media (max-width:1180px) {
   .wrap { padding-inline:16px }
-  .row-main { padding-inline:12px; gap:10px; grid-template-columns:minmax(0,1.42fr) minmax(0,1fr) 50px minmax(148px,.92fr) auto }
+  .row-main { padding-inline:12px; gap:9px; grid-template-columns:minmax(0,1.58fr) 124px minmax(172px,1.15fr) 48px minmax(126px,1fr) auto }
   .switches { gap:6px }
   .controls { gap:9px }
   .latest-head { flex-wrap:wrap; gap:3px }
@@ -322,14 +337,12 @@ dialog strong { color:var(--ink) }
   .command-top { gap:8px }
   .plans button { padding-inline:9px }
 }
-@media (min-width:768px) and (max-width:1050px) {
+@media (768px < width <= 1120px) {
   .controls { flex-direction:column; gap:5px }
   .switches { justify-content:space-around; width:100% }
   .row-actions .btn { height:28px }
-  .picture .row-main { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 100px auto }
   .meta-line { margin-left:23px }
   .sign-out-tags .degraded-strip { font-size:10.5px }
-  .row-main { grid-template-columns:minmax(0,1.34fr) minmax(0,1fr) 46px minmax(122px,.85fr) auto }
   .metrics { gap:3px 5px; font-size:10.5px; margin-top:2px }
   .mark-hit { padding-inline:1px }
   .tabs button { padding-inline:9px }
@@ -338,7 +351,17 @@ dialog strong { color:var(--ink) }
   .chip { max-width:32% }
   .drawer { grid-template-columns:repeat(3,minmax(0,1fr)) }
 }
-@media (max-width:767.98px) {
+@media (768px < width <= 940px) {
+  .row-main {
+    grid-template-columns:minmax(0,1fr) 124px 44px minmax(144px,.86fr) auto;
+    grid-template-areas:"id plan latest latest controls" "id plan rate spark controls";
+    row-gap:5px;
+  }
+  .picture .row-main { grid-template-areas:"id plan latest latest controls" "id plan spark spark controls" }
+  .identity { grid-row:1/-1 }
+  .rate { text-align:left }
+}
+@media (max-width:768px) {
   .wrap { padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right)) }
   .body-wrap { padding-top:10px; padding-bottom:calc(70px + env(safe-area-inset-bottom)) }
   .nav { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; padding-block:8px }
@@ -379,7 +402,12 @@ dialog strong { color:var(--ink) }
   .row-main,.picture .row-main { grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"name rate" "meta meta" "latest latest" "spark spark" "timer timer" "controls controls"; padding:11px 12px 8px 15px; gap:5px 8px; min-height:auto }
   .picture .row-main { grid-template-areas:"name spark" "meta spark" "latest latest" "timer timer" "controls controls" }
   .identity { display:contents }
-  .name-line { grid-area:name; gap:5px }
+  .name-line { grid-area:name; display:flex; gap:6px; align-items:center }
+  .name-line .plan-other { max-width:48% }
+  .account-heading { gap:5px }
+  .row-main:has(.account-email) { grid-template-areas:"name rate" "email rate" "meta meta" "latest latest" "spark spark" "timer timer" "controls controls" }
+  .picture .row-main:has(.account-email) { grid-template-areas:"name spark" "email spark" "meta spark" "latest latest" "timer timer" "controls controls" }
+  .account-email { grid-area:email; margin:-5px 0 0 41px }
   .account-title { font-size:14px }
   .toggle { gap:2px }
   .select-cell { min-height:32px; width:20px }
@@ -389,7 +417,7 @@ dialog strong { color:var(--ink) }
   .rate { font-size:17px }
   .rate small { margin-top:0 }
   .latest { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px; margin-top:2px }
-  .latest-head { flex-wrap:nowrap; gap:4px; min-width:0 }
+  .latest-head { gap:4px; min-width:0; max-width:100% }
   .latest .mono { font-size:11px }
   .metrics { font-size:11px; gap:5px; margin:0 }
   .metrics span { gap:1px }
