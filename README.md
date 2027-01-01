@@ -14,7 +14,7 @@
 </p>
 
 > [!IMPORTANT]
-> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.21 支持按账号设置自动巡检间隔，提供 Linux AMD64 和 ARM64 安装包，保留 Tibo 巡检的糖果题复核，沿用 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
+> 本分支基于 [Bodada798/cpr-degradation-test v1.1.4](https://github.com/Bodada798/cpr-degradation-test/tree/a8a613d5aa7039b9071430ad489c7a5fef50ecf2)。**v1.1.22 自动跟随 CPR 号池排班，支持按账号设置自动巡检间隔，提供 Linux AMD64 和 ARM64 安装包，保留 Tibo 巡检的糖果题复核，沿用 CPR 3.70.0 的插件协议 v9。** 仍在使用 CPR 3.69.x（协议 v7）时请继续使用 [v1.1.10](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.10)。升级保留原有巡检开关和每轮测试次数。「降级时登出全部设备」默认关闭。「降级时停用账号」默认开启，即使是最后一个可用账号也会停用。若希望只记录结果，可在「设置 → 自动巡检」中关闭「降级时停用账号」并保存。
 
 <img src="docs/images/tibo-preview.png" width="100%" alt="Tibo 检测界面，账号行最右侧的时钟可设置独立巡检频率。">
 
@@ -42,7 +42,7 @@
 
 | 项目 | 要求 |
 | :--- | :--- |
-| 插件 | `community.degradation-test` · **v1.1.21**，不自动继承其他发布者的实例或历史 |
+| 插件 | `community.degradation-test` · **v1.1.22**，不自动继承其他发布者的实例或历史 |
 | 宿主 | Codex Proxy RS `>=3.70.0, <4.0.0` 且支持插件协议 v9，见 [plugin.json](plugin.json) |
 | 构建环境 | 以下以 Linux 本机构建为例：Rust 1.99.1+、Node.js 24、pnpm 11、[cpr-plugin CLI](https://github.com/zyycn/codex-proxy-rs/tree/v3.70.0/backend/apps/plugin-cli) |
 
@@ -86,13 +86,29 @@ cpr-plugin package \
 
 ## 自动巡检
 
-**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.21 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
+**升级** 请在 CPR 的「插件管理」找到现有「降智测试」，通过「管理 → 手动安装版本」选择[本仓库](https://github.com/jinshenganyuci/cpr-degradation-test)的 v1.1.22 或上传对应平台的安装包，校验后确认切换。保留原实例和插件 ID，以便沿用设置与记录。无需配置管理员密钥。
 
 升级时保留已保存的糖果题或鹈鹕模式。旧音频快检配置自动回退到 Tibo 检测，沿用已保存的模型、推理强度、分组、Key、时段和处置开关。旧音频历史不计入 Tibo。原账号的停用记录和降智计时继续保留。要切换方式，请在「设置 → 自动巡检」选择「Tibo 检测」并保存。
 
-本次 [GitHub Release](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.21) 包含两个 Linux GNU 包。若 CPR 提示选择安装包，AMD64 选 `x86_64-unknown-linux-gnu`，ARM64 选 `aarch64-unknown-linux-gnu`。两者都使用原插件 ID。
+本次 [GitHub Release](https://github.com/jinshenganyuci/cpr-degradation-test/releases/tag/v1.1.22) 包含两个 Linux GNU 包。若 CPR 提示选择安装包，AMD64 选 `x86_64-unknown-linux-gnu`，ARM64 选 `aarch64-unknown-linux-gnu`。两者都使用原插件 ID。
 
 **首次配置** 在「设置 → 自动巡检」选一种检测方式、账号分组和客户端 Key，开启总开关并保存。三个页面共用这一套设置，每轮按选中的方式执行，Tibo 巡检可能追加糖果复核。切换页面不会改变巡检方式。
+
+### 号池排班
+
+直接在 CPR 后台新增、调整、清除或开关排班，插件会自动跟随，无需在插件里再配一份班表、提供管理员密钥或重启。自动巡检沿用约 5 秒的扫描周期，有账号到期时读取 CPR 当前生效的排班，开始巡检和每次重试、切换糖果复核前都会核对。页面可见时约每 5 秒刷新，切回页面时立即刷新。宿主发布配置和排队可能额外耗时。
+
+| 账号旁的提示 | 自动巡检行为 |
+| --- | --- |
+| 排班休息 | 当前不在班，保留首检资格或原定到期时间。 |
+| 额度下班 | CPR 判定已达到排班额度，提前下班。等待宿主恢复在班状态。 |
+| 等待排班同步 | 暂时无法读取账号列表或确认该账号，先暂停自动巡检，下次扫描重查。 |
+
+复班后仍遵守夜间时段、参与开关、分组和账号频率。已到期的账号只安排一轮，未到期的继续等候。点击账号展开详情可查看暂停原因。休班不会新增跳过记录、异常柱或触发停用、登出。正常发出的检测保留结果，未完成的双阶段巡检不会据此判定降级。已有历史不回删。手动「测试」「测试全部」和「立即巡检」继续由用户触发，CPR 仍可能拒绝休班账号的请求。
+
+插件通过[宿主管理接口](https://github.com/zyycn/codex-proxy-rs/blob/v3.71.0/backend/crates/gateway-plugin/sdk/docs/capabilities.md#调用宿主管理接口)读取账号列表的 `scheduleDuty`，由 [CPR](https://github.com/zyycn/codex-proxy-rs/blob/v3.71.0/backend/crates/gateway-core/src/account/duty.rs#L152-L188) 按部署时区、个人和分组班次并集、跨夜及额度规则判断。该字段只反映当前班次，不提供准确的下次上班时间。账号存在但字段省略时沿用原调度，适用于未排班、排班已关闭或旧版宿主。CPR 运行快照不可用时也可能省略此字段，插件无法单靠该字段区分。
+
+### 手动巡检和自动首检
 
 **立即巡检** 在账号行的「测试」旁点击「立即巡检」，核对目标账号、检测方式和降级处理后确认。三个页面都使用已保存的巡检方式、Key、模型和重试规则。可以对已启用且巡检 Key 有权访问的 OpenAI 账号随时执行，跳过本轮等待、夜间暂停、自动巡检总开关、参与开关及自动分组限制。无需修改这些设置。结束后重算该账号下次巡检时间，历史标注「手动巡检」。
 
@@ -105,7 +121,7 @@ cpr-plugin package \
 
 如果新号尚未进入 CPR 当前维护任务的 Key 权限快照，插件会保留待首检状态，待已有任务结束并取得新快照后再检查，不记录为答错。若长期待首检，请核对巡检客户端 Key 的访问范围。管理员 API 密钥用于导入，测试请求使用已保存的客户端 Key。
 
-仅在独立选择糖果题巡检时，首检第一次请求遇到明确的临时并发或调度问题，且 CPR 报告尚未发送时，插件会等待 5 秒，复核账号、设置、参与状态、时段后最多补测 1 次。历史标记「已补测 1 次」。已发送、发送结果不明、超时、额度耗尽和权限拒绝均不按此规则重发。普通答错重试次数不变。
+仅在独立选择糖果题巡检时，首检第一次请求遇到明确的临时并发或调度问题，且 CPR 报告尚未发送时，插件会等待 5 秒，复核账号、设置、参与状态、时段和排班后最多补测 1 次。历史标记「已补测 1 次」。已发送、发送结果不明、超时、额度耗尽和权限拒绝均不按此规则重发。普通答错重试次数不变。
 
 **独立巡检频率** 在任一检测页点击账号行最右侧的时钟，选择 10、15、20、30 或 60 分钟，也可以输入 1～1440 之间的整数。点击「保存」后，该账号按固定分钟数巡检，优先于 Plus 全局间隔和其他套餐的跨整点规则。青色时钟显示已设置的分钟数。选择「恢复默认」即可清除覆盖。三个检测页共用同一个账号的设置。
 

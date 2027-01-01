@@ -114,7 +114,7 @@ onUnmounted(() => {
           分钟一次
         </label>
         <p id="freq-help" :class="{invalid: minutes === undefined}">
-          {{ minutes === undefined ? '请输入 1～1440 之间的整数分钟。' : '保存后从上轮结束时间重算下次巡检，夜间仍遵守暂停时段。' }}
+          {{ minutes === undefined ? '请输入 1～1440 之间的整数分钟。' : '从上轮结束时间重算。夜间暂停或排班休息时不自动巡检。' }}
         </p>
         <p v-if="failure" role="alert" class="invalid">{{ failure }}</p>
         <footer>

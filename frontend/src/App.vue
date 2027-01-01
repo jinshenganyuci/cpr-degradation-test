@@ -8,7 +8,7 @@ import { barKind, barText, batchTargets, matches, stateOf, totals, type Plan, ty
 import PlanBadge from './PlanBadge.vue'
 import AccountName from './AccountName.vue'
 import IntervalPanel from './IntervalPanel.vue'
-import { intervalTitle } from './inspectionInterval'
+import { inspectionSchedule, intervalTitle } from './inspectionInterval'
 import SignOutTags from './SignOutTags.vue'
 import { activeSignOut } from './degradationTime'
 import ModelPicker from './ModelPicker.vue'
@@ -159,15 +159,6 @@ function time(value?:string|number) {
   const ms = value == null ? NaN : new Date(value).getTime()
   return Number.isFinite(ms) ? beijingTime.format(ms) : '—'
 }
-function inspectionSchedule(a: Account) {
-  const settings = snapshot.value?.settings
-  if (!settings?.enabled || !a.enabled || a.state.inspection_enabled === false ||
-      (settings.group_id && !a.group_ids.includes(settings.group_id))) return ''
-  if (a.first_inspection_pending) {
-    return a.next_inspection_at_ms ? '首检待开放 · ' + time(a.next_inspection_at_ms) : '等待自动首检'
-  }
-  return a.next_inspection_at_ms ? '下次巡检 ' + time(a.next_inspection_at_ms) : ''
-}
 const toggle = (ids:string[],id:string) => ids.includes(id)?ids.filter(v=>v!==id):[...ids,id]
 
 function toggleHistory(id: string) {
@@ -176,9 +167,9 @@ function toggleHistory(id: string) {
 }
 
 let pendingRefresh: Promise<Snapshot | undefined> | undefined
-async function refresh(initial = false, afterWrite = false) {
-  // A poll started before a test finished cannot confirm that test's result.
-  if (afterWrite && pendingRefresh) await pendingRefresh
+async function refresh(initial = false, fresh = false) {
+  // 页面恢复可见或操作完成时，先前的轮询可能仍持有旧排班和测试结果。
+  if (fresh && pendingRefresh) await pendingRefresh
   return pendingRefresh ??= fetchSnapshot(initial).finally(() => { pendingRefresh = undefined })
 }
 async function fetchSnapshot(initial: boolean) {
@@ -325,6 +316,11 @@ let serverOffset = 0
 function tick() {
   if (!document.hidden) clock.now = Date.now() + serverOffset
 }
+function resumePage() {
+  if (document.hidden) return
+  tick()
+  void refresh(false, true)
+}
 let timer: ReturnType<typeof setInterval>
 let ticker: ReturnType<typeof setInterval>
 onMounted(() => {
@@ -332,14 +328,14 @@ onMounted(() => {
   void refresh(true)
   timer = setInterval(() => { if (!document.hidden) void refresh() }, 5000)
   ticker = setInterval(tick, 1000)
-  document.addEventListener('visibilitychange', tick)
+  document.addEventListener('visibilitychange', resumePage)
 })
 onUnmounted(() => {
   window.removeEventListener('scroll',trackScroll)
   clearTimeout(noticeTimeout)
   clearInterval(timer)
   clearInterval(ticker)
-  document.removeEventListener('visibilitychange', tick)
+  document.removeEventListener('visibilitychange', resumePage)
 })
 
 // Account list and history display state.
@@ -352,7 +348,7 @@ const displayAccounts = computed(() => orderForDisplay(visibleAccounts.value).ma
   account,
   state: stateOf(account,mode.value),
   recent: mode.value === 'pelican' ? lastPelican(account) : last(account),
-  schedule: inspectionSchedule(account),
+  schedule: inspectionSchedule(account, snapshot.value?.settings, time),
   identity: accountIdentity(account, masked.value),
   signOut: activeSignOut(account),
   score: accuracy(results(account), model.value, effort.value),
@@ -644,7 +640,10 @@ async function clearPelicans() {
                   <div class="meta-line">
                     <span class="pill status" :class="state">{{ statusText(a,state) }}</span>
                     <time v-if="recent" :title="'最近检测 '+time(recent.time)+' 北京时间'">最近 {{ time(recent.time).slice(11,16) }}</time>
-                    <span v-if="schedule && a.next_inspection_at_ms" :title="schedule" :class="{'next-custom':a.state.custom_interval_minutes}">
+                    <span v-if="schedule.pause" class="pill duty-pause" :title="schedule.detail">
+                      <UiIcon :name="a.schedule_duty === 'unknown' ? 'refresh' : 'moon'" />{{ schedule.pause }}
+                    </span>
+                    <span v-else-if="schedule.detail && a.next_inspection_at_ms" :title="schedule.detail" :class="{'next-custom':a.state.custom_interval_minutes}">
                       下次 {{ time(a.next_inspection_at_ms).slice(11,16) }}<span v-if="a.state.custom_interval_minutes" class="interval-note"> · 每{{ a.state.custom_interval_minutes }}m</span>
                     </span>
                     <span v-if="a.enabled && a.state.verdict==='degraded' && a.state.last_disable && a.state.last_disable.outcome!=='disabled'" class="detail-warning" :title="disableSummary(a.state.last_disable)">{{ disableLabel(a.state.last_disable) }}</span>
@@ -664,7 +663,7 @@ async function clearPelicans() {
                       <span title="输出 Token"><UiIcon name="arrow-up" />{{ recent.output_tokens ?? '—' }}</span>
                     </div>
                   </template>
-                  <span v-else>{{ testing(a) ? '正在测试…' : a.first_inspection_pending ? '等待自动首检' : '暂无测试记录' }}</span>
+                  <span v-else>{{ testing(a) ? '正在测试…' : a.first_inspection_pending && !schedule.pause ? '等待自动首检' : '暂无测试记录' }}</span>
                 </div>
                 <template v-if="mode!=='pelican'">
                   <div class="rate" :class="{poor:score.total && score.correct*2 < score.total}" :title="model+' · '+effort+' 正确率'">
@@ -705,7 +704,7 @@ async function clearPelicans() {
                 <div class="history-title">
                   <b>{{ inspectionModeLabel(mode) }}历史记录</b>
                   <PlanBadge :name="a.plan_type" />
-                  <span>{{ schedule }}</span>
+                  <span>{{ schedule.detail }}</span>
                   <span v-if="a.state.last_disable">{{ disableSummary(a.state.last_disable) }}</span>
                 </div>
                 <div v-if="mode!=='pelican'" class="result-history">
@@ -832,8 +831,12 @@ async function clearPelicans() {
               <p class="settings-note">下轮最早从下一个北京时间整点开始。</p>
             </div>
             <div class="field settings-span">
+              <span>号池排班 · 自动跟随 CPR</span>
+              <p class="settings-note">休班或达到排班额度提前下班时，自动巡检暂停，不新增测试记录。复班后在开放时段按原计划继续。排班变更自动同步，无需重启插件。</p>
+            </div>
+            <div class="field settings-span">
               <span>新号自动首检</span>
-              <p class="settings-note">网页和管理员 API 导入的新号都能自动首检。开放时段内约每 5 秒检查一次，目标在 15 秒内开始。暂停期间加入的账号会等到开放后再测。</p>
+              <p class="settings-note">网页和管理员 API 导入的新号都能自动首检。开放时段内约每 5 秒检查一次，符合排班条件后，目标在 15 秒内开始。</p>
               <p v-if="draft.inspection_mode !== 'pelican'" class="settings-note">同一轮答错会立即重试，答对即结束。手动测试不影响巡检计时。</p>
             </div>
           </div></section>

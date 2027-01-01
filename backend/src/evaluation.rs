@@ -1,6 +1,6 @@
 //! Tibo 检测、糖果题和鹈鹕降智测试、历史与自动巡检，复用宿主账号、执行租约、代理和用量链
 use crate::{
-    RunKind, Running, cadence, devices, pelican,
+    RunKind, Running, cadence, devices, duty, pelican,
     review::{SkipReason, check_target, in_group},
     scheduling,
     state::*,
@@ -42,6 +42,7 @@ pub(crate) struct PelicanJob {
 #[derive(Default)]
 pub(crate) struct WorkQueue {
     jobs: Mutex<VecDeque<PelicanJob>>,
+    roster: Arc<duty::Reader>,
     notify: tokio::sync::Notify,
     interval_changed: tokio::sync::watch::Sender<()>,
 }
@@ -295,11 +296,13 @@ async fn route(
             let window = effective_inspection_window(&settings).await;
             let now = Utc::now().timestamp_millis();
             let mut list = vec![];
+            let duties = queue.roster.read(host).await;
             for mut a in accounts(host).await? {
                 let id = a["account_id"].as_str().unwrap().to_owned();
                 let (v, state) = get(host, &account_key(&id)).await?;
                 let (_, pl_state) = get(host, &pelican_key(&id)).await?;
                 let (_, tibo) = get(host, &tibo_key(&id)).await?;
+                let duty = duties.duty(&id);
                 let cadence = cadence::Cadence::for_account(&a, &settings);
                 let due = match cadence.scheduled(&state) {
                     Some(at) => Some(at),
@@ -309,15 +312,20 @@ async fn route(
                     }
                 };
                 if let Some(due) = due {
-                    a["next_inspection_at_ms"] = json!(window.next_allowed(due.max(now)));
+                    if duty.allowed() {
+                        a["next_inspection_at_ms"] = json!(window.next_allowed(due.max(now)));
+                    }
                 } else if settings["enabled"] == true
                     && in_scope(&a, &settings)
                     && state["inspection_enabled"] != false
                 {
                     a["first_inspection_pending"] = json!(true);
-                    if !window.is_open(now) {
+                    if duty.allowed() && !window.is_open(now) {
                         a["next_inspection_at_ms"] = json!(window.next_allowed(now));
                     }
+                }
+                if duty != duty::Shift::Unscheduled {
+                    a["schedule_duty"] = json!(duty);
                 }
                 a["state"] = state;
                 a["version"] = json!(v);
@@ -391,7 +399,9 @@ async fn route(
             let version = put(host, "settings", body["expected_version"].as_u64(), value).await?;
             Ok(json!({"version":version}))
         }
-        ("POST", "inspect-now") => inspection::inspect_now(host, running, &body).await,
+        ("POST", "inspect-now") => {
+            inspection::inspect_now(host, running, &body, &queue.roster).await
+        }
         ("POST", "scheduling") => {
             let id = text(&body, "account_id")?;
             let _guard = acquire(running, id, RunKind::Scheduling)?;
@@ -548,7 +558,7 @@ async fn route(
                 return Ok(json!({"queued": true, "run_id": run_id}));
             }
             let _guard = guard;
-            let (summary, html) =
+            let (summary, html, _) =
                 execute_pelican(host, id, client_key_id, model, effort, variant, run_id).await;
             save_pelican_result(host, id, summary.clone(), html).await?;
             Ok(json!({"completed": true, "record": summary}))
@@ -821,9 +831,28 @@ fn temporary_admission_failure(e: &PluginFault) -> bool {
         )
 }
 
+#[derive(Default)]
+struct Admission {
+    retryable: bool,
+    unschedulable: bool,
+}
+
+impl Admission {
+    // 同一个错误也可能是权限、并发或可用性问题，必须由 CPR 再次确认休班。
+    async fn shift_ended(
+        &self,
+        host: &HostClient,
+        id: &str,
+        trigger: Trigger,
+        roster: &duty::Reader,
+    ) -> bool {
+        self.unschedulable && !trigger.manual() && roster.read(host).await.duty(id).resting()
+    }
+}
+
 struct ModelFailure {
     message: &'static str,
-    retryable: bool,
+    admission: Admission,
 }
 
 async fn call_model(
@@ -885,11 +914,18 @@ async fn call_model(
         Ok(Ok(out)) => Ok(out),
         Ok(Err(e)) => Err(ModelFailure {
             message: safe_fault_error(&e),
-            retryable: never_opened && temporary_admission_failure(&e),
+            admission: Admission {
+                retryable: never_opened && temporary_admission_failure(&e),
+                unschedulable: never_opened
+                    && e.send_state == gateway_plugin_sdk::SendState::NotSent
+                    && e.details
+                        .as_ref()
+                        .is_some_and(|d| d["kind"] == "no_available_provider"),
+            },
         }),
         Err(_) => Err(ModelFailure {
             message: "测试超时",
-            retryable: false,
+            admission: Admission::default(),
         }),
     }
 }
@@ -901,8 +937,8 @@ async fn execute(
     config: &Value,
     run_id: &str,
     inspection: bool,
-) -> (Value, bool) {
-    let mut retryable = false;
+) -> (Value, Admission) {
+    let mut admission = Admission::default();
     let started = Instant::now();
     let mut result = json!({"run_id":run_id,"time":Utc::now().to_rfc3339(),"model":config["model"],"effort":config["effort"],"ok":false,"status":"failed","attempts":1,"inspection":inspection});
     match call_model(
@@ -935,11 +971,11 @@ async fn execute(
         }
         Err(failure) => {
             result["error"] = json!(failure.message);
-            retryable = failure.retryable;
+            admission = failure.admission;
         }
     }
     result["duration_ms"] = json!(started.elapsed().as_millis() as u64);
-    (result, retryable)
+    (result, admission)
 }
 
 async fn execute_pelican(
@@ -950,7 +986,8 @@ async fn execute_pelican(
     effort: &str,
     variant: &pelican::PelicanVariant,
     run_id: &str,
-) -> (Value, Option<String>) {
+) -> (Value, Option<String>, Admission) {
+    let mut admission = Admission::default();
     let started = Instant::now();
     let now = Utc::now();
     let record_id = now
@@ -995,10 +1032,11 @@ async fn execute_pelican(
         }
         Err(failure) => {
             result["error"] = json!(failure.message);
+            admission = failure.admission;
         }
     }
     result["duration_ms"] = json!(started.elapsed().as_millis() as u64);
-    (result, html)
+    (result, html, admission)
 }
 
 fn is_session_restriction_fault(fault: &PluginFault) -> bool {
@@ -1150,7 +1188,7 @@ pub async fn reconcile(
                 let task_host = host.clone();
                 pelican_tasks.spawn(async move {
                     let _guard = job._guard;
-                    let (summary, html) = execute_pelican(
+                    let (summary, html, _) = execute_pelican(
                         &task_host,
                         &job.account_id,
                         &job.client_key_id,
@@ -1175,6 +1213,7 @@ pub async fn reconcile(
                 host.clone(),
                 running.clone(),
                 std::mem::take(&mut timers),
+                queue.roster.clone(),
             ));
         }
         if !accepting
@@ -1213,10 +1252,11 @@ pub async fn reconcile(
                     let tasks = if initial { &mut first } else { &mut regular };
                     let task_host = host.clone();
                     let config = config.clone();
+                    let roster = queue.roster.clone();
                     tasks.spawn(async move {
                         let _guard = guard;
                         let trigger = if initial { Trigger::First } else { Trigger::Scheduled };
-                        run_inspection(&task_host, job, config, trigger).await
+                        run_inspection(&task_host, job, config, trigger, &roster).await
                     });
                 }
             }
@@ -1416,6 +1456,7 @@ async fn run_inspection(
     job: inspection::Candidate,
     config: Value,
     trigger: Trigger,
+    roster: &duty::Reader,
 ) -> Result<Value, PluginFault> {
     let inspection::Candidate {
         account: a,
@@ -1433,13 +1474,19 @@ async fn run_inspection(
             "巡检设置或时段已变化",
         ));
     }
+    // 扫描后可能还在等权限、并发名额或网关时段。占位前再读一次宿主当前排班。
+    if !trigger.manual() && !roster.read(host).await.duty(id).allowed() {
+        return Ok(Value::Null);
+    }
+    let claimed_at = Utc::now().timestamp_millis();
+    let reservation = inspection::Reservation::new(&saved, claimed_at);
     // 双阶段巡检期间不展示旧结论。保留答题历史、停用记录和登出计时。
     if mode == "tibo"
         && let Some(state) = saved.as_object_mut()
     {
         state.remove("verdict");
     }
-    cadence.schedule(&mut saved, id, Utc::now().timestamp_millis());
+    cadence.schedule(&mut saved, id, claimed_at);
     put(host, &account_key(id), revision, saved).await?;
     // 只处理本轮已保存的判定，普通测试和旧记录不触发停用。
     let mut generated = false;
@@ -1450,7 +1497,7 @@ async fn run_inspection(
             let variant =
                 pelican::find_variant(variant_id).unwrap_or(&pelican::PELICAN_VARIANTS[0]);
             let run_id = format!("inspection.pelican.{}", Utc::now().timestamp_millis());
-            let (mut summary, html) = execute_pelican(
+            let (mut summary, html, admission) = execute_pelican(
                 host,
                 id,
                 config["client_key_id"].as_str().unwrap_or(""),
@@ -1460,6 +1507,9 @@ async fn run_inspection(
                 &run_id,
             )
             .await;
+            if admission.shift_ended(host, id, trigger, roster).await {
+                return reservation.release(host, id, cadence).await;
+            }
             summary["inspection"] = json!(true);
             summary["manual_inspection"] = json!(trigger.manual());
             generated = summary["status"] == "completed";
@@ -1472,6 +1522,7 @@ async fn run_inspection(
                 config["max_tests_per_account"].as_u64().unwrap_or(3),
             );
             let round_id = fresh_prompt_cache_key();
+            let mut recorded = false;
             loop {
                 // 两个阶段共享账号锁和设置快照。切换题目前再核对身份、参与状态和分组。
                 if attempt.stage == Stage::CandyReview
@@ -1486,18 +1537,28 @@ async fn run_inspection(
                 if settings(current) != config || !trigger.allowed_now(&config).await {
                     break None;
                 }
+                // 长回答可能跨过下班边界。每次答错重试、切换到糖果复核前再核对。
+                if recorded && !trigger.manual() && !roster.read(host).await.duty(id).allowed() {
+                    break None;
+                }
                 let question = attempt.question();
                 reviewed |= attempt.stage == Stage::CandyReview;
                 let run_id = format!(
                     "inspection.{round_id}.{:?}.{}",
                     attempt.stage, attempt.number
                 );
-                let (mut r, retryable) = execute(host, id, question, &config, &run_id, true).await;
+                let (mut r, admission) = execute(host, id, question, &config, &run_id, true).await;
+                if admission.shift_ended(host, id, trigger, roster).await {
+                    if !recorded {
+                        return reservation.release(host, id, cadence).await;
+                    }
+                    break None;
+                }
                 // 仅独立糖果首检保留未发出请求的补测。Tibo 任一阶段报错立即终止。
                 if trigger == Trigger::First
                     && attempt.stage == Stage::Candy
                     && attempt.number == 1
-                    && retryable
+                    && admission.retryable
                 {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     if still_current(host, id, &a, &config, true, trigger)
@@ -1505,9 +1566,17 @@ async fn run_inspection(
                         .is_ok()
                         && trigger.allowed_now(&config).await
                     {
+                        let current_shift = roster.read(host).await.duty(id);
+                        if !current_shift.allowed() {
+                            // 首检第一次请求未发出，等待补测期间下班，保留首检资格。
+                            return reservation.release(host, id, cadence).await;
+                        }
                         let run_id = format!("inspection.{}.retry", Utc::now().timestamp_millis());
-                        let (mut retry, _) =
+                        let (mut retry, retry_admission) =
                             execute(host, id, question, &config, &run_id, true).await;
+                        if retry_admission.shift_ended(host, id, trigger, roster).await {
+                            return reservation.release(host, id, cadence).await;
+                        }
                         retry["attempts"] = json!(2);
                         retry["admission_error"] = r["error"].take();
                         r = retry;
@@ -1527,6 +1596,7 @@ async fn run_inspection(
                     r["inspection_step"] = json!(decision.history_label());
                 }
                 save_result(host, &question.history_key(id), r, decision.verdict()).await?;
+                recorded = true;
                 match decision {
                     Decision::Next(next) => attempt = next,
                     terminal => break terminal.verdict(),

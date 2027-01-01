@@ -2,6 +2,7 @@
 mod admin;
 mod cadence;
 mod devices;
+mod duty;
 mod evaluation;
 mod pelican;
 mod relay;

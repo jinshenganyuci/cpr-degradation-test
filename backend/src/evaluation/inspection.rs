@@ -5,7 +5,8 @@ use super::{
 };
 use crate::{
     cadence::Cadence,
-    state::{account_key, fault, get, legacy_probe_key, pelican_key, settings},
+    duty::Reader,
+    state::{account_key, fault, get, legacy_probe_key, pelican_key, put, settings},
 };
 use chrono::Utc;
 use gateway_plugin_sdk::{ErrorCode, PluginFault, call::data::AccessQuery, client::HostClient};
@@ -53,6 +54,7 @@ pub(super) async fn inspect_now(
     host: &HostClient,
     running: Running,
     body: &Value,
+    roster: &Reader,
 ) -> Result<Value, PluginFault> {
     let id = super::text(body, "account_id")?;
     let (version, value) = get(host, "settings").await?;
@@ -98,6 +100,7 @@ pub(super) async fn inspect_now(
         },
         config,
         Trigger::Manual,
+        roster,
     )
     .await
 }
@@ -193,6 +196,7 @@ pub(super) async fn scan(
     host: HostClient,
     running: Running,
     timers: Timers,
+    roster: std::sync::Arc<Reader>,
 ) -> Result<Batch, PluginFault> {
     let mut result = Batch {
         config: settings(get(&host, "settings").await?.1),
@@ -215,6 +219,7 @@ pub(super) async fn scan(
     }
 
     let mut pending = vec![];
+    let mut duties = None;
     for account in accounts(&host).await? {
         if !in_scope(&account, &result.config) {
             continue;
@@ -251,6 +256,14 @@ pub(super) async fn scan(
             result.defer(at, now);
             continue;
         }
+        // 无到期账号时无需请求管理列表。休班不占首检名额，也不把休班状态放进 timers。
+        let snapshot = match &duties {
+            Some(s) => s,
+            None => duties.insert(roster.read(&host).await),
+        };
+        if !snapshot.duty(id).allowed() {
+            continue;
+        }
         let job = Candidate {
             account,
             revision,
@@ -272,10 +285,97 @@ pub(super) async fn scan(
     Ok(result)
 }
 
+// 仅在本轮没有任何已发请求、宿主明确确认休班时撤销占位。
+// 合并当前记录，保留并发更新的参与开关、独立间隔、历史和处置记录。
+pub(super) struct Reservation {
+    at: i64,
+    before: Value,
+}
+
+impl Reservation {
+    pub fn new(saved: &Value, at: i64) -> Self {
+        let mut before = serde_json::json!({});
+        for field in [
+            "last_inspection_at_ms",
+            "next_at_ms",
+            "verdict",
+            "custom_interval_minutes",
+        ] {
+            if let Some(value) = saved.get(field) {
+                before[field] = value.clone();
+            }
+        }
+        Self { at, before }
+    }
+
+    fn restore(&self, current: &mut Value, cadence: Cadence, id: &str) -> bool {
+        if current["last_inspection_at_ms"].as_i64() != Some(self.at) {
+            return false;
+        }
+        for field in ["last_inspection_at_ms", "next_at_ms", "verdict"] {
+            if let Some(value) = self.before.get(field) {
+                current[field] = value.clone();
+            } else if let Some(fields) = current.as_object_mut() {
+                fields.remove(field);
+            }
+        }
+        if current["custom_interval_minutes"] != self.before["custom_interval_minutes"]
+            && let Some(anchor) = current["last_inspection_at_ms"].as_i64()
+        {
+            cadence.schedule(current, id, anchor);
+        }
+        true
+    }
+
+    pub async fn release(
+        &self,
+        host: &HostClient,
+        id: &str,
+        cadence: Cadence,
+    ) -> Result<Value, PluginFault> {
+        let key = account_key(id);
+        for _ in 0..5 {
+            let (version, mut current) = get(host, &key).await?;
+            if !self.restore(&mut current, cadence, id) {
+                return Ok(Value::Null);
+            }
+            match put(host, &key, version, current).await {
+                Ok(_) => return Ok(Value::Null),
+                Err(e) if e.code == ErrorCode::Conflict => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(PluginFault::new(ErrorCode::Conflict, "巡检占位已变更"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shift_boundary_releases_only_the_unsent_slot() {
+        let plan = Cadence::CrossHour;
+        let mut saved =
+            json!({"verdict":"normal", "last_inspection_at_ms":1000, "next_at_ms":3000000});
+        let hold = Reservation::new(&saved, 5000000);
+        plan.schedule(&mut saved, "a", 5000000);
+        saved.as_object_mut().unwrap().remove("verdict");
+        saved["inspection_enabled"] = json!(false);
+        saved["custom_interval_minutes"] = json!(20);
+        assert!(hold.restore(&mut saved, plan, "a"));
+        assert_eq!(saved["verdict"], "normal");
+        assert_eq!(saved["inspection_enabled"], false);
+        assert_eq!(saved["last_inspection_at_ms"], 1000);
+        assert_eq!(saved["next_at_ms"], 1201000);
+        assert!(!hold.restore(&mut saved, plan, "a"));
+        let mut new = json!({"custom_interval_minutes":1});
+        let hold = Reservation::new(&new, 10);
+        plan.schedule(&mut new, "b", 10);
+        assert!(hold.restore(&mut new, plan, "b"));
+        assert_eq!(new, json!({"custom_interval_minutes":1}));
+    }
 
     fn jobs(n: usize) -> Vec<Candidate> {
         (0..n)

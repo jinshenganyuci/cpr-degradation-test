@@ -27,6 +27,8 @@
 --accent-bright: #14b8a6;
 --accent-soft: rgb(13 148 136 / 10%);
 --accent-line: rgb(13 148 136 / 26%);
+--rest-ink: #465b9a;
+--rest-soft: rgb(80 108 195 / 10%);
 --ok: #10b981;
 --ok-ink: #047857;
 --ok-soft: rgb(16 185 129 / 12%);
@@ -56,6 +58,8 @@ color-scheme:light;
 --accent-bright: #5eead4;
 --accent-soft: rgb(45 212 191 / 13%);
 --accent-line: rgb(45 212 191 / 30%);
+--rest-ink: #b4c5ff;
+--rest-soft: rgb(133 161 255 / 14%);
 --ok: #34d399;
 --ok-ink: #6ee7b7;
 --ok-soft: rgb(16 185 129 / 16%);
@@ -220,6 +224,7 @@ input[type=checkbox] { cursor:pointer; accent-color:var(--accent); width:15px; h
 .pill { border-radius:20px; white-space:nowrap }
 .pill .icon,.metrics .icon,.metric .icon,.elapsed .icon { width:13px; height:13px }
 .status:before { width:5px; height:5px }
+.duty-pause { background:var(--rest-soft); color:var(--rest-ink) }
 .status.disabled,.pill.err,.degraded-strip,.device-risk,.model-warning { background:var(--warn-soft); color:var(--warn-ink) }
 .sign-out-tags { margin:5px 0 0 24px; max-width:100% }
 .degraded-strip { display:inline-flex; flex-wrap:wrap; gap:3px 8px; max-width:100%; font-size:11px; font-weight:550; border-radius:8px; padding:4px 8px; border:1px solid var(--warn-line); text-align:left }
