@@ -4,6 +4,9 @@ import { accuracy, reviewLabel, batchSummary, questionOutcome, questionResults, 
 import { orderForDisplay } from './accountOrder'
 import { accountIdentity } from './accountIdentity'
 import HealthBars from './HealthBars.vue'
+import LogTriggerCard from './LogTriggerCard.vue'
+import InspectionOriginTag from './InspectionOriginTag.vue'
+import { defaultLogTrigger, inspectionOrigin } from './logTrigger'
 import { barKind, barText, batchTargets, matches, stateOf, totals, type Plan, type StateFilter } from './overview'
 import PlanBadge from './PlanBadge.vue'
 import AccountName from './AccountName.vue'
@@ -58,7 +61,8 @@ const busy = ref<string[]>([])
 const batch = ref(false)
 const stopBatch = ref(false)
 const expanded = ref<string[]>([])
-const draft = reactive<Settings>({ enabled:false, disable_on_degraded:true, sign_out_on_degraded:false, inspection_mode:'candy', pelican_variant:'original', client_key_id:'', group_id:'', model:'gpt-6.1-sol',effort:'low',plus_interval_minutes:30,min_wait_minutes:30,max_wait_minutes:60,max_tests_per_account:3,inspection_start:'07:00',inspection_end:'01:00' })
+const logEditor = ref<InstanceType<typeof LogTriggerCard>>()
+const draft = reactive<Settings>({ ...defaultLogTrigger(), enabled:false, disable_on_degraded:true, sign_out_on_degraded:false, inspection_mode:'candy', pelican_variant:'original', client_key_id:'', group_id:'', model:'gpt-6.1-sol',effort:'low',plus_interval_minutes:30,min_wait_minutes:30,max_wait_minutes:60,max_tests_per_account:3,inspection_start:'07:00',inspection_end:'01:00' })
 const draftRevision = ref<number|null>(null)
 const inspectionModeOptions: { value: InspectionMode; label: string }[] = [
   { value: 'tibo', label: 'Tibo 检测' },
@@ -176,12 +180,14 @@ async function fetchSnapshot(initial: boolean) {
   loading.value=true
   try {
     const next=await request<Snapshot>('snapshot')
+    next.settings = { ...defaultLogTrigger(), ...next.settings }
     if (next.server_time_ms != null) {
       serverOffset = next.server_time_ms - Date.now()
       tick()
     }
     const previous = snapshot.value
-    if (initial || !previous || JSON.stringify(draft, Object.keys(draft).sort()) === JSON.stringify(previous.settings, Object.keys(draft).sort())) {
+    if (initial || !previous || (!logEditor.value?.pending &&
+      JSON.stringify(draft, Object.keys(draft).sort()) === JSON.stringify(previous.settings, Object.keys(draft).sort()))) {
       Object.assign(draft, next.settings)
       draftRevision.value = next.settings_version
     }
@@ -231,7 +237,8 @@ function reload() {
   if (tab.value === 'settings') relay.value?.refresh()
 }
 async function save(confirmed = false) {
-  if (!snapshot.value || saving.value) return
+  if (!snapshot.value || saving.value || !logEditor.value?.valid) return
+  logEditor.value.addCodes()
   if (!draft.disable_on_degraded) draft.sign_out_on_degraded = false
   if (draft.sign_out_on_degraded && !snapshot.value.settings.sign_out_on_degraded && !confirmed) {
     signOutDialog.value?.showModal()
@@ -671,7 +678,7 @@ async function clearPelicans() {
                   </div>
                   <HealthBars :rows="results(a)" :account="a" :model="model" :effort="effort" :time="time" />
                 </template>
-                <div v-else class="thumb">
+                <div v-else class="thumb" :title="recent && inspectionOrigin(recent)">
                   <PelicanPreview v-if="lastPelican(a)?.status==='completed'" :key="lastPelican(a)!.id" :load="() => loadPage(a,lastPelican(a)!)" @open="openPelican($event,a,lastPelican(a)!)" />
                   <span v-else>{{ lastPelican(a)?.error || '暂无画面' }}</span>
                 </div>
@@ -712,7 +719,7 @@ async function clearPelicans() {
                   <article v-for="r in history(a)" :key="answerId(a,r)" class="history-card">
                     <div class="result-meta">
                       <time>{{ time(r.time) }}</time>
-                      <span v-if="r.inspection" class="tag">{{ r.manual_inspection ? '手动巡检' : '自动巡检' }}</span>
+                      <InspectionOriginTag :record="r" />
                       <span v-if="r.inspection && r.inspection_stage && r.round_id" class="tag review-step" :title="reviewRule + ' 同轮编号 ' + r.round_id">{{ reviewLabel(a,r) }}</span>
                       <span v-if="r.admission_error" class="tag" :title="r.admission_error">已补测 1 次</span>
                     </div>
@@ -736,7 +743,7 @@ async function clearPelicans() {
                 <div v-if="!a.pelicans?.length" class="none">暂无测试记录</div>
                 <article v-for="r in pelicanHistory(a)" :key="r.id" class="history-card">
                   <div class="history-card-head record-meta">
-                    <div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="tag">{{ variantLabel(r.variant) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><span v-if="r.inspection" class="tag">{{ r.manual_inspection ? '手动巡检' : '自动巡检' }}</span></div>
+                    <div class="result-meta"><span class="metric"><UiIcon name="calendar" />{{ time(r.time) }}</span><span class="tag">{{ variantLabel(r.variant) }}</span><span class="metric mono">{{ r.model }} / {{ r.effort }}</span><InspectionOriginTag :record="r" /></div>
                     <span class="metrics"><span class="metric" title="耗时"><UiIcon name="clock" />{{ ((r.duration_ms || 0)/1000).toFixed(1) }}s</span><span v-if="r.input_tokens != null" class="metric">输入 {{ r.input_tokens }}</span><span v-if="r.output_tokens != null" class="metric">输出 {{ r.output_tokens }}</span><span v-if="r.reasoning_tokens != null" class="metric">推理 {{ r.reasoning_tokens }}</span></span>
                   </div>
                   <div class="history-card-body"><PelicanPreview v-if="r.status==='completed'" :load="() => loadPage(a,r)" @open="openPelican($event,a,r)" /><span v-else class="detail-warning">{{ r.error || '未生成画面' }}</span></div>
@@ -748,7 +755,7 @@ async function clearPelicans() {
         <dialog ref="detail" class="result-dialog pelican-dialog" aria-labelledby="pelican-detail-title" @close="activePage=undefined" @click.self="detail?.close()">
           <div class="section-head result-dialog-head"><h2 id="pelican-detail-title">鹈鹕画面</h2><button class="btn ghost icon-button" type="button" aria-label="关闭画面" @click="detail?.close()"><UiIcon name="x" /></button></div>
           <div v-if="activePage" class="result-dialog-body">
-            <div class="result-dialog-meta">{{ variantLabel(activePage.result.variant) }} · {{ time(activePage.result.time) }} · {{ activePage.result.model }} / {{ activePage.result.effort }}<template v-if="activePage.result.duration_ms != null"> · {{ (activePage.result.duration_ms / 1000).toFixed(1) }}s</template></div>
+            <div class="result-dialog-meta"><InspectionOriginTag :record="activePage.result" /> {{ variantLabel(activePage.result.variant) }} · {{ time(activePage.result.time) }} · {{ activePage.result.model }} / {{ activePage.result.effort }}<template v-if="activePage.result.duration_ms != null"> · {{ (activePage.result.duration_ms / 1000).toFixed(1) }}s</template></div>
             <PelicanPreview :key="activePage.account.account_id + ':' + activePage.result.id" full :load="() => loadPage(activePage!.account,activePage!.result)" />
           </div>
         </dialog>
@@ -793,6 +800,9 @@ async function clearPelicans() {
             <label class="field"><span>账户分组</span><span class="native-select"><select v-model="draft.group_id" aria-label="巡检账户分组"><option v-for="g in groupOptions" :key="g.value" :value="g.value">{{ g.label }}</option></select></span></label>
           </div></section>
 
+          <LogTriggerCard ref="logEditor" v-model:enabled="draft.log_trigger_enabled" v-model:codes="draft.log_trigger_codes"
+            v-model:minutes="draft.log_trigger_cooldown_minutes" :auto="draft.enabled" :saved="snapshot.settings"
+            :status="snapshot.log_trigger_status" :saving="saving" />
           <section v-if="draft.inspection_mode !== 'pelican'" class="card settings-card">
             <div class="settings-card-header"><h2>风险处置</h2><span class="meta">停用与登出</span></div>
             <div class="settings-card-body settings-grid">
@@ -845,7 +855,7 @@ async function clearPelicans() {
               <ModelPicker v-model="draft.model" class="settings-span" label="巡检模型" :models="modelLists[draft.client_key_id] || []" :loading="pending.has(draft.client_key_id)" :disabled="!draft.client_key_id || saving" />
               <p class="settings-note settings-span">每个账号使用账号管理中绑定的代理。已停用的账号不参与测试，可在列表中直接重新启用。</p>
           </div></section>
-          <div class="settings-save"><span role="status" class="meta">{{ saving ? '正在保存…' : '' }}</span><button class="btn" type="submit" :disabled="saving || !draft.client_key_id || !draft.model.trim()"><UiIcon :name="saving ? 'loader' : 'save'" :class="{spin:saving}" />保存巡检设置</button></div>
+          <div class="settings-save"><span role="status" class="meta">{{ saving ? '正在保存…' : '' }}</span><button class="btn" type="submit" :disabled="saving || !logEditor?.valid || !draft.client_key_id || !draft.model.trim()"><UiIcon :name="saving ? 'loader' : 'save'" :class="{spin:saving}" />保存巡检设置</button></div>
         </form>
         <RelayHours v-if="relayMounted" ref="relay" class="relay-card" :fallback="snapshot.settings" @updated="refresh()" />
         <dialog ref="signOutDialog" class="confirm" aria-labelledby="sign-out-title" aria-describedby="sign-out-impact" @click.self="signOutDialog?.close()">

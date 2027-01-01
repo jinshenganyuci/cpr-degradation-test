@@ -1,7 +1,8 @@
 //! 发现账号与执行检测分开。某个模型长时间未返回时仍能发现新账号。
 use super::{
-    RunKind, Running, accounts, acquire, effective_inspection_window, in_scope, run_inspection,
-    validate_settings,
+    RunKind, Running, accounts, acquire, effective_inspection_window, in_scope,
+    log_trigger::{self, Hit, Listener},
+    run_inspection, validate_settings,
 };
 use crate::{
     cadence::Cadence,
@@ -21,8 +22,9 @@ const REGULAR_LIMIT: usize = 8;
 
 pub(super) type Timers = HashMap<String, (Cadence, i64)>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Trigger {
+    Log(Hit),
     First,
     Scheduled,
     Manual,
@@ -31,6 +33,21 @@ pub(super) enum Trigger {
 impl Trigger {
     pub fn manual(self) -> bool {
         self == Self::Manual
+    }
+
+    pub fn mark(self, record: &mut Value, config: &Value) {
+        record["inspection"] = Value::Bool(true);
+        record["manual_inspection"] = Value::Bool(self.manual());
+        let origin = match self {
+            Self::First => "first",
+            Self::Scheduled => "scheduled",
+            Self::Manual => "manual",
+            Self::Log(hit) => {
+                record["log_trigger_code"] = config["log_trigger_codes"][hit.rule].clone();
+                "log"
+            }
+        };
+        record["inspection_trigger"] = Value::from(origin);
     }
 
     pub async fn allowed_now(self, config: &Value) -> bool {
@@ -140,25 +157,33 @@ pub(super) struct Batch {
     pub next: Instant,
     pub timers: Timers,
     pub renew: bool,
+    priority: Vec<(Hit, Candidate)>,
     first: Vec<Candidate>,
     regular: Vec<Candidate>,
 }
 
 impl Batch {
+    pub fn defer_overflow(&mut self, logs: &Listener, slots: usize) {
+        for (hit, job) in self.priority.drain(slots.min(self.priority.len())..) {
+            logs.defer(job.account["account_id"].as_str().unwrap().to_owned(), hit);
+        }
+    }
+
     pub fn take_jobs(
         &mut self,
         available: usize,
         regular_running: usize,
-    ) -> impl Iterator<Item = (bool, Candidate)> + '_ {
+    ) -> impl Iterator<Item = (Trigger, Candidate)> + '_ {
         let regular_slots = REGULAR_LIMIT.saturating_sub(regular_running);
-        self.first
+        self.priority
             .drain(..)
-            .map(|job| (true, job))
+            .map(|(hit, job)| (Trigger::Log(hit), job))
+            .chain(self.first.drain(..).map(|job| (Trigger::First, job)))
             .chain(
                 self.regular
                     .drain(..)
                     .take(regular_slots)
-                    .map(|job| (false, job)),
+                    .map(|job| (Trigger::Scheduled, job)),
             )
             .take(available)
     }
@@ -197,16 +222,19 @@ pub(super) async fn scan(
     running: Running,
     timers: Timers,
     roster: std::sync::Arc<Reader>,
+    logs: std::sync::Arc<Listener>,
 ) -> Result<Batch, PluginFault> {
     let mut result = Batch {
         config: settings(get(&host, "settings").await?.1),
         next: Instant::now() + POLL,
         timers: HashMap::new(),
         renew: false,
+        priority: vec![],
         first: vec![],
         regular: vec![],
     };
     if result.config["enabled"] != true {
+        logs.reset();
         return Ok(result);
     }
     validate_settings(&result.config)?;
@@ -214,13 +242,26 @@ pub(super) async fn scan(
     let now = Utc::now().timestamp_millis();
     let open_at = window.next_allowed(now);
     if open_at > now {
+        logs.reset();
         result.defer(open_at, now);
         return Ok(result);
     }
 
+    let mut list = accounts(&host).await?;
+    let mut hits = if result.config["log_trigger_enabled"] == true {
+        result.next = result.next.min(Instant::now() + log_trigger::POLL);
+        logs.poll(&host, &result.config, &window, now).await
+    } else {
+        logs.reset();
+        HashMap::new()
+    };
+    if !hits.is_empty() {
+        list.sort_by_key(|a| !hits.contains_key(a["account_id"].as_str().unwrap_or("")));
+    }
     let mut pending = vec![];
+    let mut urgent = vec![];
     let mut duties = None;
-    for account in accounts(&host).await? {
+    for account in list {
         if !in_scope(&account, &result.config) {
             continue;
         }
@@ -231,7 +272,9 @@ pub(super) async fn scan(
         let cadence = Cadence::for_account(&account, &result.config);
         let now = Utc::now().timestamp_millis();
         // 只缓存未到期的时间。套餐或间隔变化、到期或重启后必须重新读取持久化状态。
-        if let Some(&(plan, at)) = timers.get(id)
+        let hit = hits.remove(id);
+        if hit.is_none()
+            && let Some(&(plan, at)) = timers.get(id)
             && plan == cadence
             && at > now
         {
@@ -243,6 +286,7 @@ pub(super) async fn scan(
         if saved["inspection_enabled"] == false {
             continue;
         }
+        let hit = hit.filter(|h| h.ready(&saved, &result.config));
         let due = match cadence.scheduled(&saved) {
             Some(at) => Some(at),
             None => {
@@ -251,7 +295,9 @@ pub(super) async fn scan(
                 cadence.legacy_due(id, &saved, &pelican, &legacy)
             }
         };
-        if let Some(at) = due.filter(|at| *at > now) {
+        if hit.is_none()
+            && let Some(at) = due.filter(|at| *at > now)
+        {
             result.timers.insert(id.to_owned(), (cadence, at));
             result.defer(at, now);
             continue;
@@ -269,7 +315,9 @@ pub(super) async fn scan(
             revision,
             saved,
         };
-        if due.is_none() {
+        if let Some(hit) = hit {
+            urgent.push((hit, job));
+        } else if due.is_none() {
             pending.push(job);
             if pending.len() == CAPACITY {
                 result.admit_first(&host, &mut pending).await?;
@@ -282,6 +330,23 @@ pub(super) async fn scan(
         }
     }
     result.admit_first(&host, &mut pending).await?;
+    // 先按账号合并，再批量核对巡检 Key。权限不足不产生检测记录。
+    while !urgent.is_empty() {
+        let chunk = urgent.drain(..urgent.len().min(CAPACITY));
+        let ids = chunk
+            .as_slice()
+            .iter()
+            .map(|(_, job)| job.account["account_id"].as_str().unwrap().to_owned())
+            .collect();
+        let Ok(allowed) = access(&host, &result.config, ids).await else {
+            continue;
+        };
+        for (job, permitted) in chunk.zip(allowed) {
+            if permitted {
+                result.priority.push(job);
+            }
+        }
+    }
     Ok(result)
 }
 
@@ -296,6 +361,7 @@ impl Reservation {
     pub fn new(saved: &Value, at: i64) -> Self {
         let mut before = serde_json::json!({});
         for field in [
+            "last_log_trigger_at_ms",
             "last_inspection_at_ms",
             "next_at_ms",
             "verdict",
@@ -312,7 +378,12 @@ impl Reservation {
         if current["last_inspection_at_ms"].as_i64() != Some(self.at) {
             return false;
         }
-        for field in ["last_inspection_at_ms", "next_at_ms", "verdict"] {
+        for field in [
+            "last_log_trigger_at_ms",
+            "last_inspection_at_ms",
+            "next_at_ms",
+            "verdict",
+        ] {
             if let Some(value) = self.before.get(field) {
                 current[field] = value.clone();
             } else if let Some(fields) = current.as_object_mut() {
@@ -362,10 +433,12 @@ mod tests {
         let hold = Reservation::new(&saved, 5000000);
         plan.schedule(&mut saved, "a", 5000000);
         saved.as_object_mut().unwrap().remove("verdict");
+        saved["last_log_trigger_at_ms"] = json!(5000000);
         saved["inspection_enabled"] = json!(false);
         saved["custom_interval_minutes"] = json!(20);
         assert!(hold.restore(&mut saved, plan, "a"));
         assert_eq!(saved["verdict"], "normal");
+        assert!(saved.get("last_log_trigger_at_ms").is_none());
         assert_eq!(saved["inspection_enabled"], false);
         assert_eq!(saved["last_inspection_at_ms"], 1000);
         assert_eq!(saved["next_at_ms"], 1201000);
@@ -394,13 +467,14 @@ mod tests {
             next: Instant::now(),
             timers: Timers::new(),
             renew: false,
+            priority: vec![],
             first: jobs(14),
             regular: jobs(8),
         };
         let batch: Vec<_> = b.take_jobs(16, 0).map(|(first, _)| first).collect();
         assert_eq!(batch.len(), 16);
-        assert!(batch[..14].iter().all(|first| *first));
-        assert_eq!(batch[14..], [false, false]);
+        assert!(batch[..14].iter().all(|first| *first == Trigger::First));
+        assert_eq!(batch[14..], [Trigger::Scheduled; 2]);
         b.first = jobs(16);
         assert_eq!(b.take_jobs(10, 0).count(), 10);
         b.regular = jobs(8);

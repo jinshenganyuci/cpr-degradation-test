@@ -111,6 +111,9 @@ pub fn valid_effort(v: &Value) -> bool {
 pub fn settings(value: Value) -> Value {
     let mut defaults = json!({
         "enabled": false,
+        "log_trigger_enabled": true,
+        "log_trigger_codes": ["server_is_overloaded", "503"],
+        "log_trigger_cooldown_minutes": 15,
         "disable_on_degraded": true,
         "sign_out_on_degraded": false,
         "inspection_mode": "candy",

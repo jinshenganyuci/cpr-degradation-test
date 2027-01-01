@@ -1,9 +1,14 @@
-export interface Result {
+export interface InspectionOrigin {
+  inspection?: boolean; manual_inspection?: boolean
+  inspection_trigger?: 'log' | 'first' | 'scheduled' | 'manual'
+  log_trigger_code?: string
+}
+export interface Result extends InspectionOrigin {
   run_id: string; time: string; model: string; effort: string; status: string; ok: boolean
   round_id?: string; inspection_stage?: 'tibo' | 'candy_review'; stage_attempt?: number
   inspection_step?: 'retry' | 'review' | 'normal' | 'degraded' | 'inconclusive'
   admission_error?: string; answer?: string; error?: string; skipped?: boolean; duration_ms?: number; input_tokens?: number
-  output_tokens?: number; reasoning_tokens?: number; inspection?: boolean; manual_inspection?: boolean
+  output_tokens?: number; reasoning_tokens?: number
 }
 export type QuestionMode = 'tibo' | 'candy'
 export type InspectionMode = QuestionMode | 'pelican'
@@ -24,18 +29,19 @@ export interface Account {
   pelicans: PelicanResult[]; pelican_running: boolean
   tibo_results: Result[]; tibo_running: boolean
 }
-export interface PelicanResult {
+export interface PelicanResult extends InspectionOrigin {
   id: string; time: string; model: string; effort: string; variant: string; status: string
   error?: string; duration_ms?: number; input_tokens?: number; output_tokens?: number; reasoning_tokens?: number
-  inspection?: boolean; manual_inspection?: boolean
 }
 export interface Settings {
+  log_trigger_enabled: boolean; log_trigger_codes: string[]; log_trigger_cooldown_minutes: number
   enabled: boolean; disable_on_degraded: boolean; sign_out_on_degraded: boolean; inspection_mode: InspectionMode; pelican_variant: string
   client_key_id: string; group_id: string; model: string; effort: string
   inspection_start: string; inspection_end: string
   plus_interval_minutes: number; min_wait_minutes: number; max_wait_minutes: number; max_tests_per_account: number
 }
 export interface Snapshot {
+  log_trigger_status?: 'watching' | 'unavailable' | 'paused'
   server_time_ms?: number
   accounts: Account[]; keys: { id: string; name: string; enabled: boolean }[]
   settings: Settings; settings_version: number | null; prompt: string

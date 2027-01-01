@@ -23,6 +23,7 @@ const MAX_CONCURRENT_PELICANS: usize = 6;
 const RECONCILE_MAX_RESIDENT: Duration = Duration::from_secs(1200);
 const PELICAN_ACCEPT_MIN_BUDGET: Duration = Duration::from_secs(660);
 mod inspection;
+mod log_trigger;
 mod question;
 mod round;
 use inspection::Trigger;
@@ -43,6 +44,7 @@ pub(crate) struct PelicanJob {
 pub(crate) struct WorkQueue {
     jobs: Mutex<VecDeque<PelicanJob>>,
     roster: Arc<duty::Reader>,
+    logs: Arc<log_trigger::Listener>,
     notify: tokio::sync::Notify,
     interval_changed: tokio::sync::watch::Sender<()>,
 }
@@ -247,6 +249,7 @@ async fn effective_inspection_window(config: &Value) -> InspectionWindow {
 }
 
 fn validate_settings(v: &Value) -> Result<(), PluginFault> {
+    log_trigger::rules(v)?;
     text(v, "client_key_id")?;
     let mode = v["inspection_mode"].as_str().unwrap_or("candy");
     if !matches!(mode, "tibo" | "candy" | "pelican") {
@@ -344,6 +347,7 @@ async fn route(
                 "server_time_ms": Utc::now().timestamp_millis(),
                 "settings": settings,
                 "settings_version": version,
+                "log_trigger_status": queue.logs.status(),
                 "prompt": PROMPT,
                 "pelican_variants": pelican::variants_json(),
                 "tibo_prompt": TIBO_PROMPT,
@@ -370,6 +374,9 @@ async fn route(
             let current = settings(saved);
             // 保留旧客户端未提交的可选字段。关闭停用时同时撤销自动登出授权。
             for field in [
+                "log_trigger_enabled",
+                "log_trigger_codes",
+                "log_trigger_cooldown_minutes",
                 "inspection_start",
                 "inspection_end",
                 "plus_interval_minutes",
@@ -385,6 +392,7 @@ async fn route(
             if value["disable_on_degraded"] == false {
                 value["sign_out_on_degraded"] = json!(false);
             }
+            value["log_trigger_codes"] = json!(log_trigger::rules(&value)?);
             validate_settings(&value)?;
             if needs_confirmation(&current, &value) && body["confirm_sign_out_all"] != true {
                 return Err(fault("请确认降级时自动登出该账号的全部设备"));
@@ -396,7 +404,21 @@ async fn route(
             {
                 return Err(fault("请选择可用 Key"));
             }
+            let reset = [
+                "enabled",
+                "log_trigger_enabled",
+                "log_trigger_codes",
+                "group_id",
+                "inspection_start",
+                "inspection_end",
+            ]
+            .iter()
+            .any(|field| current[*field] != value[*field]);
             let version = put(host, "settings", body["expected_version"].as_u64(), value).await?;
+            if reset {
+                queue.logs.reset();
+            }
+            queue.interval_changed.send_replace(());
             Ok(json!({"version":version}))
         }
         ("POST", "inspect-now") => {
@@ -1214,6 +1236,7 @@ pub async fn reconcile(
                 running.clone(),
                 std::mem::take(&mut timers),
                 queue.roster.clone(),
+                queue.logs.clone(),
             ));
         }
         if !accepting
@@ -1246,16 +1269,16 @@ pub async fn reconcile(
                 timers = std::mem::take(&mut batch.timers);
                 let config = std::mem::take(&mut batch.config);
                 let kind = inspection::kind(&config);
-                for (initial, job) in batch.take_jobs(available, regular.len()) {
+                batch.defer_overflow(&queue.logs, available);
+                for (trigger, job) in batch.take_jobs(available, regular.len()) {
                     let id = job.account["account_id"].as_str().unwrap();
                     let Ok(guard) = acquire(running.clone(), id, kind) else { continue };
-                    let tasks = if initial { &mut first } else { &mut regular };
+                    let tasks = if trigger == Trigger::Scheduled { &mut regular } else { &mut first };
                     let task_host = host.clone();
                     let config = config.clone();
                     let roster = queue.roster.clone();
                     tasks.spawn(async move {
                         let _guard = guard;
-                        let trigger = if initial { Trigger::First } else { Trigger::Scheduled };
                         run_inspection(&task_host, job, config, trigger, &roster).await
                     });
                 }
@@ -1478,8 +1501,20 @@ async fn run_inspection(
     if !trigger.manual() && !roster.read(host).await.duty(id).allowed() {
         return Ok(Value::Null);
     }
+    if matches!(trigger, Trigger::Log(_)) {
+        let current = accounts(host).await?;
+        if !current
+            .iter()
+            .any(|target| check_target(target, &a, &config, true).is_ok())
+        {
+            return Ok(Value::Null);
+        }
+    }
     let claimed_at = Utc::now().timestamp_millis();
     let reservation = inspection::Reservation::new(&saved, claimed_at);
+    if matches!(trigger, Trigger::Log(_)) {
+        saved["last_log_trigger_at_ms"] = json!(claimed_at);
+    }
     // 双阶段巡检期间不展示旧结论。保留答题历史、停用记录和登出计时。
     if mode == "tibo"
         && let Some(state) = saved.as_object_mut()
@@ -1510,8 +1545,7 @@ async fn run_inspection(
             if admission.shift_ended(host, id, trigger, roster).await {
                 return reservation.release(host, id, cadence).await;
             }
-            summary["inspection"] = json!(true);
-            summary["manual_inspection"] = json!(trigger.manual());
+            trigger.mark(&mut summary, &config);
             generated = summary["status"] == "completed";
             save_pelican_result(host, id, summary, html).await?;
             None
@@ -1582,7 +1616,7 @@ async fn run_inspection(
                         r = retry;
                     }
                 }
-                r["manual_inspection"] = json!(trigger.manual());
+                trigger.mark(&mut r, &config);
                 let grade = if r["status"] == "completed" {
                     r["ok"].as_bool()
                 } else {
