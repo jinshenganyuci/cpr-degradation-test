@@ -7,6 +7,8 @@ import HealthBars from './HealthBars.vue'
 import { barKind, barText, batchTargets, matches, stateOf, totals, type Plan, type StateFilter } from './overview'
 import PlanBadge from './PlanBadge.vue'
 import AccountName from './AccountName.vue'
+import IntervalPanel from './IntervalPanel.vue'
+import { intervalTitle } from './inspectionInterval'
 import SignOutTags from './SignOutTags.vue'
 import { activeSignOut } from './degradationTime'
 import ModelPicker from './ModelPicker.vue'
@@ -287,6 +289,34 @@ async function setScheduling(a: Account, event: Event) {
   } finally {
     switching.delete(a.account_id)
   }
+}
+const intervalTarget = shallowRef<{id: string; anchor: HTMLElement; original?: number}>()
+const intervalAccount = computed(() => {
+  const target = intervalTarget.value
+  return target && snapshot.value?.accounts.find(a => a.account_id === target.id)
+})
+function openInterval(a: Account, event: MouseEvent) {
+  intervalTarget.value = { id: a.account_id, anchor: event.currentTarget as HTMLElement, original: a.state.custom_interval_minutes }
+}
+async function saveInterval(minutes: number | null) {
+  const account = intervalAccount.value
+  if (!account || account.state.custom_interval_minutes !== intervalTarget.value?.original) {
+    throw new Error('频率已在其他页面更改，请关闭面板后重新打开。')
+  }
+  error.value = notice.value = ''
+  try {
+    await request('inspection-interval', {account_id: account.account_id, expected_version: account.version, minutes})
+  } catch (e) {
+    await refresh(false, true)
+    throw e
+  }
+  const updated = await refresh(false, true)
+  const saved = updated?.accounts.find(a => a.account_id === account.account_id)
+  if (!saved || (saved.state.custom_interval_minutes ?? null) !== minutes) {
+    error.value = '频率已提交，请刷新核对最新计划。'
+    return
+  }
+  notice.value = minutes === null ? '已恢复默认巡检频率' : '已设置为每 ' + minutes + ' 分钟巡检一次'
 }
 async function inspect(a:Account){error.value = notice.value = '';try{await request('account',{account_id:a.account_id,expected_version:a.version,enabled:a.state.inspection_enabled===false});await refresh()}catch(e){error.value=(e as Error).message}}
 // 所有计时标签共享一个时钟，跟随宿主校时，不增加快照请求频率。
@@ -614,7 +644,9 @@ async function clearPelicans() {
                   <div class="meta-line">
                     <span class="pill status" :class="state">{{ statusText(a,state) }}</span>
                     <time v-if="recent" :title="'最近检测 '+time(recent.time)+' 北京时间'">最近 {{ time(recent.time).slice(11,16) }}</time>
-                    <span v-if="schedule && a.next_inspection_at_ms" :title="schedule">下次 {{ time(a.next_inspection_at_ms).slice(11,16) }}</span>
+                    <span v-if="schedule && a.next_inspection_at_ms" :title="schedule" :class="{'next-custom':a.state.custom_interval_minutes}">
+                      下次 {{ time(a.next_inspection_at_ms).slice(11,16) }}<span v-if="a.state.custom_interval_minutes" class="interval-note"> · 每{{ a.state.custom_interval_minutes }}m</span>
+                    </span>
                     <span v-if="a.enabled && a.state.verdict==='degraded' && a.state.last_disable && a.state.last_disable.outcome!=='disabled'" class="detail-warning" :title="disableSummary(a.state.last_disable)">{{ disableLabel(a.state.last_disable) }}</span>
                   </div>
                   <SignOutTags v-if="signOut" :record="signOut" :clock="clock" :label="signOutLabel(signOut)" :summary="disableSummary(signOut)" />
@@ -656,6 +688,14 @@ async function clearPelicans() {
                     <button class="btn ghost" :disabled="busyAccount(a) || !a.enabled || clearing" :aria-label="identity.label+' 立即巡检'" :title="'按已保存的'+inspectionModeLabel(snapshot.settings.inspection_mode)+'设置巡检一次'" @click="chooseInspection(a)">
                       <UiIcon v-if="inspecting.has(a.account_id)" name="loader" class="spin" />{{ inspecting.has(a.account_id) ? '巡检中' : '立即巡检' }}
                     </button>
+                    <div class="freq-slot">
+                      <button class="freq-btn" type="button" :class="{'is-custom':a.state.custom_interval_minutes}"
+                              :title="intervalTitle(a,snapshot.settings.plus_interval_minutes)" aria-haspopup="dialog"
+                              :aria-label="identity.label+' 独立巡检频率，'+intervalTitle(a,snapshot.settings.plus_interval_minutes)"
+                              :aria-expanded="intervalTarget?.id===a.account_id" @click="openInterval(a,$event)">
+                        <UiIcon name="clock" /><span v-if="a.state.custom_interval_minutes">{{ a.state.custom_interval_minutes }}m</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -779,12 +819,12 @@ async function clearPelicans() {
           <section class="card settings-card">
             <div class="settings-card-header"><h2>调度频率与时段</h2><span class="meta">北京时间</span></div>
             <div class="settings-card-body settings-grid">
-            <p class="settings-note settings-span">自动巡检优先使用中转网关的开放时段。无法读取网关时，使用插件的备用巡检时段。</p>
+            <p class="settings-note settings-span">在账号行最右侧点击时钟，可设独立间隔（1～1440 分钟），优先于以下套餐规则。自动巡检优先使用中转网关的开放时段。无法读取网关时，使用插件的备用巡检时段。</p>
             <label class="field">
               <span>Plus 巡检间隔（分钟）</span>
               <input v-model.number="draft.plus_interval_minutes" type="number" min="1" step="1" required
                      aria-label="Plus 巡检间隔（分钟）" aria-describedby="plus-interval-note" />
-              <span id="plus-interval-note" class="settings-note">默认 30 分钟。保存后，所有 Plus 账号从各自上轮结束时重新计算。</span>
+              <span id="plus-interval-note" class="settings-note">默认 30 分钟。保存后，跟随默认的 Plus 账号从各自上轮结束时重新计算。</span>
             </label>
             <div class="field">
               <span>Pro 和其他套餐</span>
@@ -814,6 +854,9 @@ async function clearPelicans() {
           </div>
         </dialog>
       </section>
+      <IntervalPanel v-if="snapshot && intervalTarget && intervalAccount" :anchor="intervalTarget.anchor"
+        :account="intervalAccount" :label="accountIdentity(intervalAccount,masked).label" :settings="snapshot.settings"
+        :save="saveInterval" @close="intervalTarget=undefined" />
       <dialog ref="inspectionDialog" class="confirm inspect-confirm" aria-labelledby="inspect-heading"
               @close="chosen=undefined" @click.self="inspectionDialog?.close()">
         <template v-if="chosen">

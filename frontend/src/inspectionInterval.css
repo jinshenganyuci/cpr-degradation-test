@@ -1,0 +1,90 @@
+/* Leave room for the longest interval without moving either action button. */
+.freq-slot { display:inline-flex; justify-content:flex-end; width:74px; flex:none }
+.freq-btn {
+  display:inline-flex; align-items:center; justify-content:center; gap:4px; height:32px;
+  min-width:34px; padding:0 8px; border-radius:8px; border:1px solid var(--line);
+  background:var(--surface); color:var(--muted); font-size:12px; font-weight:600;
+  font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.freq-btn.is-custom { background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent) }
+.freq-btn[aria-expanded=true] { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft) }
+.next-custom { color:var(--accent); font-weight:600; white-space:nowrap }
+.interval-note,.sheet-handle { display:none }
+
+dialog.freq-popover {
+  position:fixed; inset:auto; width:304px; margin:0; padding:0; border-radius:14px;
+  box-shadow:0 14px 44px -8px rgb(2 11 34 / 24%),var(--shadow-sm); overscroll-behavior:contain;
+}
+dialog.freq-popover::backdrop { background:transparent; backdrop-filter:none }
+.freq-form { padding:14px; color:var(--ink); font-size:12px }
+.freq-form header,.freq-form footer,.freq-form h2,.freq-warning,.custom-input-row {
+  display:flex; align-items:center; gap:6px;
+}
+.freq-form header { justify-content:space-between; align-items:flex-start }
+.freq-form header>div { min-width:0 }
+.freq-form h2 { font-size:13.5px; font-weight:700 }
+.freq-form h2>span { color:var(--muted); font-size:11px; font-weight:500 }
+.freq-form h2>.pill { font-size:10.5px; font-weight:600; background:var(--ok-soft); color:var(--ok-ink) }
+#freq-account { margin-top:2px; color:var(--muted); user-select:text }
+.freq-close { flex:none; display:grid; width:26px; height:26px; place-items:center; border-radius:6px; color:var(--muted) }
+#freq-rule { margin-top:8px; padding:7px 9px; border-radius:8px; background:var(--surface-2); color:var(--muted); font-size:11.5px }
+.freq-warning { margin-top:3px; color:var(--warn-ink); gap:4px }
+.freq-warning .icon { width:13px; height:13px }
+.freq-label { margin-top:10px; color:var(--muted); font-size:11.5px; font-weight:600 }
+.preset-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; margin:8px 0 10px }
+.preset-grid button {
+  height:32px; border-radius:8px; border:1px solid var(--line); background:var(--surface-2);
+  color:var(--ink); font-weight:600; font-variant-numeric:tabular-nums;
+}
+.preset-grid button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); border-color:var(--accent) }
+.custom-input-row {
+  background:var(--bg); border:1px solid var(--line); padding:8px 10px; border-radius:10px;
+  color:var(--muted); font-size:12.5px; white-space:nowrap; cursor:text; gap:8px;
+}
+.custom-input-row:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft) }
+.custom-input-row input {
+  flex:1; min-width:0; width:100%; padding:0; background:transparent; border:0; outline:none;
+  color:var(--ink); font-size:14px; font-weight:650; font-variant-numeric:tabular-nums;
+}
+.freq-form p { margin-top:6px; font-size:11.5px; color:var(--muted); line-height:1.5 }
+.freq-form .invalid { color:var(--bad-ink) }
+.freq-form footer { padding-top:10px; margin-top:12px; border-top:1px solid var(--line) }
+.freq-form footer .btn { height:30px; padding-inline:10px; min-width:52px; font-size:12px; border-radius:8px }
+.freq-reset { margin-right:auto; color:var(--muted); font-weight:600; height:30px; padding:0 5px; border-radius:6px }
+@media (hover:hover) and (pointer:fine) {
+  .freq-btn:not(.is-custom):hover,.freq-reset:enabled:hover,.freq-close:hover { background:var(--surface-2); color:var(--ink); border-color:var(--line-strong) }
+  .preset-grid button:enabled:hover,.freq-btn.is-custom:hover { border-color:var(--accent) }
+}
+@media (768px < width <= 1180px) {
+  .freq-btn { height:28px }
+}
+@media (max-width:768px) {
+  .freq-slot { width:auto }
+  .freq-btn { min-width:36px; height:38px; padding-inline:8px }
+  .interval-note { display:inline }
+  dialog.freq-popover {
+    width:min(372px,calc(100vw - 24px)); max-width:none; border-radius:20px;
+    left:50%; transform:translateX(-50%); transform-origin:bottom center;
+  }
+  dialog.freq-popover[open] { animation:freq-sheet-in 190ms var(--ease-out) }
+  dialog.freq-popover::backdrop {
+    background:rgb(15 23 42 / 42%); backdrop-filter:blur(3px); animation:freq-fade-in 160ms var(--ease-out);
+  }
+  .freq-form { padding:12px 16px calc(16px + env(safe-area-inset-bottom,0px)) }
+  .sheet-handle { display:block; width:36px; height:4px; margin:0 auto 12px; background:var(--line-strong); border-radius:9px }
+  .freq-close { width:32px; height:32px }
+  .custom-input-row input { font-size:16px }
+  .preset-grid button,.freq-form footer .btn,.freq-reset { height:38px; font-size:13px }
+  .freq-form footer .btn { min-width:62px }
+}
+@keyframes freq-sheet-in {
+  from { opacity:0; transform:translate(-50%,18px) }
+  to { opacity:1; transform:translate(-50%,0) }
+}
+@keyframes freq-fade-in { from { opacity:0 } to { opacity:1 } }
+@media (prefers-reduced-transparency:reduce) {
+  dialog.freq-popover::backdrop { backdrop-filter:none }
+}
+@media (prefers-reduced-motion:reduce) {
+  dialog.freq-popover::backdrop { animation:none }
+}

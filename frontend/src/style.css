@@ -3,6 +3,7 @@
 @import '@codex-proxy/ui/tailwind.css';
 @import 'tailwindcss/utilities.css' layer(utilities) source('./');
 @import './planBadges.css';
+@import './inspectionInterval.css';
 
 /* Explicit CPR themes take priority over the OS, including on theme changes. */
 @custom-variant cpr-dark {
@@ -337,7 +338,7 @@ dialog strong { color:var(--ink) }
   .command-top { gap:8px }
   .plans button { padding-inline:9px }
 }
-@media (768px < width <= 1120px) {
+@media (768px < width <= 1180px) {
   .controls { flex-direction:column; gap:5px }
   .switches { justify-content:space-around; width:100% }
   .row-actions .btn { height:28px }
@@ -351,7 +352,7 @@ dialog strong { color:var(--ink) }
   .chip { max-width:32% }
   .drawer { grid-template-columns:repeat(3,minmax(0,1fr)) }
 }
-@media (768px < width <= 940px) {
+@media (768px < width <= 1000px) {
   .row-main {
     grid-template-columns:minmax(0,1fr) 124px 44px minmax(144px,.86fr) auto;
     grid-template-areas:"id plan latest latest controls" "id plan rate spark controls";
@@ -453,6 +454,19 @@ dialog strong { color:var(--ink) }
   .search .icon { display:none }
   .search input::placeholder { font-size:12px }
 }
+@media (max-width:449px) {
+  .controls,.switches,.row-actions { gap:5px }
+  .controls .switch { font-size:11.5px; gap:3px }
+  .row-actions .btn { width:58px; min-width:58px }
+  .row-actions .btn.ghost { width:69px; min-width:69px }
+  .freq-btn.is-custom { padding-inline:5px; gap:3px; font-size:11.5px }
+}
+@media (max-width:389px) {
+  .controls { display:grid; grid-template-columns:minmax(0,1fr) auto }
+  .switches { display:grid; gap:4px }
+  .controls .switch { min-height:25px; gap:5px }
+  .row-actions .btn,.row-actions .btn.ghost { min-width:0 }
+}
 @media (max-width:369.98px) {
   .search { flex-basis:100% }
   .plans { flex:1 }
@@ -461,8 +475,8 @@ dialog strong { color:var(--ink) }
   .controls,.switches { gap:5px }
   .row-actions { gap:4px }
   .controls .switch { font-size:11px }
-  .row-actions .btn { width:64px; min-width:64px }
-  .row-actions .btn.ghost { width:72px; min-width:72px }
+  .row-actions .btn { width:54px }
+  .row-actions .btn.ghost { width:65px }
   .row-main,.picture .row-main { padding-inline:10px 8px }
   .chip-text { display:none }
   .chip { justify-content:center }

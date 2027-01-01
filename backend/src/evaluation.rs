@@ -40,12 +40,13 @@ pub(crate) struct PelicanJob {
 }
 
 #[derive(Default)]
-pub(crate) struct PelicanQueue {
+pub(crate) struct WorkQueue {
     jobs: Mutex<VecDeque<PelicanJob>>,
     notify: tokio::sync::Notify,
+    interval_changed: tokio::sync::watch::Sender<()>,
 }
 
-impl PelicanQueue {
+impl WorkQueue {
     fn push(&self, job: PelicanJob) {
         self.jobs.lock().unwrap().push_back(job);
         self.notify.notify_one();
@@ -75,6 +76,7 @@ pub fn registration() -> ManagementRegistration {
         ("POST", "tibo-run"),
         ("POST", "settings"),
         ("POST", "account"),
+        ("POST", "inspection-interval"),
         ("POST", "scheduling"),
         ("POST", "inspect-now"),
         ("POST", "import"),
@@ -123,7 +125,7 @@ fn reply(status: u16, value: Value) -> Result<TypedReply<ManagementResponse>, Pl
 pub async fn handle(
     call: TypedCall<ManagementRequest>,
     running: Running,
-    queue: Arc<PelicanQueue>,
+    queue: Arc<WorkQueue>,
 ) -> Result<TypedReply<ManagementResponse>, PluginFault> {
     match route(&call, running, queue).await {
         Ok(v) => reply(200, v),
@@ -275,7 +277,7 @@ fn validate_settings(v: &Value) -> Result<(), PluginFault> {
 async fn route(
     call: &TypedCall<ManagementRequest>,
     running: Running,
-    queue: Arc<PelicanQueue>,
+    queue: Arc<WorkQueue>,
 ) -> Result<Value, PluginFault> {
     if !call.request.query.is_empty() {
         return Err(fault("此接口不支持查询参数"));
@@ -408,6 +410,47 @@ async fn route(
                 scheduling::Outcome::Rejected => Err(fault("CPR 拒绝了账号启停请求")),
                 _ => Err(fault("启停结果未确认，请刷新核对账号状态")),
             }
+        }
+        ("POST", "inspection-interval") => {
+            let id = text(&body, "account_id")?;
+            let minutes = match body.get("minutes") {
+                Some(Value::Null) => None,
+                Some(value) => Some(
+                    cadence::custom_minutes(value)
+                        .ok_or_else(|| fault("巡检间隔须为 1～1440 的整数分钟"))?,
+                ),
+                None => return Err(fault("请指定巡检间隔，恢复默认请传 null")),
+            };
+            let account = accounts(host)
+                .await?
+                .into_iter()
+                .find(|a| a["account_id"] == id && a["provider_id"] == "openai")
+                .ok_or_else(|| fault("账号不存在"))?;
+            let key = account_key(id);
+            let (version, mut state) = get(host, &key).await?;
+            if body.get("expected_version") != Some(&json!(version)) {
+                return Err(PluginFault::new(
+                    ErrorCode::Conflict,
+                    "账号记录已更新，请刷新后重试",
+                ));
+            }
+            if cadence::custom_minutes(&state["custom_interval_minutes"]) == minutes {
+                return Ok(json!({"version":version}));
+            }
+            let anchor = match state["last_inspection_at_ms"].as_i64() {
+                Some(at) => Some(at),
+                None => {
+                    let (_, pl) = get(host, &pelican_key(id)).await?;
+                    let (_, old) = get(host, &legacy_probe_key(id)).await?;
+                    cadence::legacy_anchor(&state, &pl, &old)
+                }
+            };
+            let config = settings(get(host, "settings").await?.1);
+            cadence::Cadence::for_account(&account, &config)
+                .change_interval(&mut state, id, minutes, anchor);
+            let version = put(host, &key, version, state).await?;
+            queue.interval_changed.send_replace(());
+            Ok(json!({"version":version}))
         }
         ("POST", "account") => {
             let id = text(&body, "account_id")?;
@@ -1062,7 +1105,7 @@ pub async fn reconcile(
     host: HostClient,
     cancellation: CallCancellation,
     running: Running,
-    queue: Arc<PelicanQueue>,
+    queue: Arc<WorkQueue>,
 ) -> Result<(), PluginFault> {
     let started = tokio::time::Instant::now();
     let mut pelican_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
@@ -1070,6 +1113,7 @@ pub async fn reconcile(
     let mut regular = tokio::task::JoinSet::new();
     let mut scans = tokio::task::JoinSet::new();
     let mut timers = inspection::Timers::new();
+    let mut intervals = queue.interval_changed.subscribe();
     let mut next_scan = started;
     let mut renew = false;
 
@@ -1175,6 +1219,12 @@ pub async fn reconcile(
                         run_inspection(&task_host, job, config, trigger).await
                     });
                 }
+            }
+            // 等在途扫描返回再清缓存，避免旧扫描把过期的截止时间重新写回来。
+            // 已选中的任务仍需用账号版本占位，频率变更后旧版本无法开始请求。
+            Ok(()) = intervals.changed(), if scans.is_empty() => {
+                timers.clear();
+                next_scan = tokio::time::Instant::now();
             }
             () = queue.notified(), if accepting && available > 0 && pelican_tasks.len() < MAX_CONCURRENT_PELICANS => {}
             () = tokio::time::sleep_until(wait_until) => {}
@@ -1813,9 +1863,9 @@ mod tests {
         assert!(matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'));
     }
     #[test]
-    fn pelican_queue_holds_guard_until_job_drops() {
+    fn work_queue_holds_guard_until_job_drops() {
         let running: Running = Default::default();
-        let queue = PelicanQueue::default();
+        let queue = WorkQueue::default();
         let guard = acquire(running.clone(), "acct-1", RunKind::Pelican).unwrap();
         queue.push(PelicanJob {
             account_id: "acct-1".into(),

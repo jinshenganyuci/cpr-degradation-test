@@ -19,7 +19,7 @@ export interface Account {
   account_id: string; name: string; email?: string | null; enabled: boolean; plan_type?: string
   updated_at_ms: number; scheduling: boolean; next_inspection_at_ms?: number; first_inspection_pending?: boolean
   group_ids: string[]; running: boolean; version: number | null
-  state: { results?: Result[]; verdict?: string; last_disable?: DisableRecord; inspection_enabled?: boolean; next_at_ms?: number }
+  state: { results?: Result[]; verdict?: string; last_disable?: DisableRecord; inspection_enabled?: boolean; custom_interval_minutes?: number; last_inspection_at_ms?: number; next_at_ms?: number }
   pelicans: PelicanResult[]; pelican_running: boolean
   tibo_results: Result[]; tibo_running: boolean
 }

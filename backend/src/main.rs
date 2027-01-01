@@ -42,9 +42,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Stage::Maintenance, 1_860_000),
     ]))?;
     let running: Running = Arc::default();
-    let pelican_queue: Arc<evaluation::PelicanQueue> = Arc::default();
+    let work_queue: Arc<evaluation::WorkQueue> = Arc::default();
     let management = running.clone();
-    let management_queue = pelican_queue.clone();
+    let management_queue = work_queue.clone();
     let plugin = PluginBuilder::from_json(include_bytes!("../../plugin.json"))?
         .management(evaluation::registration(), move |call| {
             let running = management.clone();
@@ -53,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?
         .on(methods::RECONCILE, move |call| {
             let running = running.clone();
-            let queue = pelican_queue.clone();
+            let queue = work_queue.clone();
             async move {
                 evaluation::reconcile(call.host, call.cancellation, running, queue).await?;
                 Ok(TypedReply::new(Empty {}))
